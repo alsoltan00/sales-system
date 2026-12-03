@@ -404,6 +404,7 @@ function saveShopName(){
 
 // ===== التنقل =====
 function showTab(t){
+  closeModal();
   ['home','sell','stock','sales','debts','close','profit'].forEach(x=>{
     document.getElementById('tab-'+x).classList.toggle('hidden', x!==t);
     document.getElementById('nav-'+x).classList.toggle('active', x===t);
@@ -584,6 +585,8 @@ function showReceipt(id){
 }
 
 // ===== صفحة الربح (سرية برقم سري) =====
+function licHash(s){ let h=7; for(const ch of s){ h=(h*33 + ch.codePointAt(0))>>>0; } return h; }
+function normDigits(v){ return String(v||'').trim().replace(/[\u0660-\u0669]/g,d=>d.charCodeAt(0)-0x0660).replace(/[\u06F0-\u06F9]/g,d=>d.charCodeAt(0)-0x06F0); }
 function pinHash(p){ return String(licHash('mss-owner-pin|'+String(p))); }
 function renderProfitGate(){
   document.getElementById('profitContent').classList.add('hidden');
@@ -603,14 +606,14 @@ function renderProfitGate(){
   }
 }
 function setPin(){
-  const a=document.getElementById('pinNew1').value.trim(), b=document.getElementById('pinNew2').value.trim();
+  const a=normDigits(document.getElementById('pinNew1').value), b=normDigits(document.getElementById('pinNew2').value);
   if(!/^\d{4,8}$/.test(a)){ toast('الرقم السري لازم يكون من ٤ لـ ٨ أرقام', true); return; }
   if(a!==b){ toast('الرقمين مش زي بعض', true); return; }
   settings.ownerPin=pinHash(a); save('mss_settings',settings);
   toast('اتحفظ الرقم السري ✅'); unlockProfit();
 }
 function tryPin(){
-  const i=document.getElementById('pinTry'); const v=i.value.trim();
+  const i=document.getElementById('pinTry'); const v=normDigits(i.value);
   if(pinHash(v)===settings.ownerPin){ unlockProfit(); }
   else { toast('الرقم السري غلط', true); i.value=''; i.focus(); }
 }
@@ -644,7 +647,7 @@ function showPinChange(){
   document.getElementById('pinChangeBox').innerHTML='<div class="card" style="margin-top:8px"><label>الرقم السري الجديد</label><input id="pinCh1" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="off" placeholder="من ٤ لـ ٨ أرقام"><label>تأكيد الرقم الجديد</label><input id="pinCh2" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="off"><button class="btn-gold" onclick="changePin()">حفظ الرقم الجديد</button></div>';
 }
 function changePin(){
-  const a=document.getElementById('pinCh1').value.trim(), b=document.getElementById('pinCh2').value.trim();
+  const a=normDigits(document.getElementById('pinCh1').value), b=normDigits(document.getElementById('pinCh2').value);
   if(!/^\d{4,8}$/.test(a)){ toast('الرقم السري لازم يكون من ٤ لـ ٨ أرقام', true); return; }
   if(a!==b){ toast('الرقمين مش زي بعض', true); return; }
   settings.ownerPin=pinHash(a); save('mss_settings',settings);
