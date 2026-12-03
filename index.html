@@ -288,12 +288,17 @@ const GRACE_DAYS = 7;            // أقصى مدة شغل من غير نت بع
 const RECHECK_MS = 6*3600*1000;  // إعادة التحقق كل ٦ ساعات والتطبيق مفتوح وفيه نت
 function todayCompact(){ const d=new Date(); return d.getFullYear()+String(d.getMonth()+1).padStart(2,'0')+String(d.getDate()).padStart(2,'0'); }
 function deviceId(){ let d=localStorage.getItem('mss_device'); if(!d){ d='D'+Date.now().toString(36)+Math.random().toString(36).slice(2,10); localStorage.setItem('mss_device',d);} return d; }
+function askOnce(code, ms){
+  const ctl = (typeof AbortController!=='undefined') ? new AbortController() : null;
+  const tm = setTimeout(()=>{ if(ctl) ctl.abort(); }, ms);
+  const url = LICENSE_URL+'?action=check&code='+encodeURIComponent(code)+'&device='+encodeURIComponent(deviceId())+'&_='+Date.now();
+  return fetch(url, ctl?{signal:ctl.signal}:{}).then(r=>r.json()).then(j=>{clearTimeout(tm); return j;}).catch(()=>{clearTimeout(tm); return {ok:false, error:'network'};});
+}
+// سيرفر جوجل أحياناً بيتأخر في طلب، فبنحاول لحد ٣ مرات (٩ ثواني لكل محاولة)
 function askServer(code){
   if(LICENSE_URL.indexOf('PASTE')===0) return Promise.resolve({ok:false, error:'config'});
-  const ctl = (typeof AbortController!=='undefined') ? new AbortController() : null;
-  const tm = setTimeout(()=>{ if(ctl) ctl.abort(); }, 15000);
-  const url = LICENSE_URL+'?action=check&code='+encodeURIComponent(code)+'&device='+encodeURIComponent(deviceId());
-  return fetch(url, ctl?{signal:ctl.signal}:{}).then(r=>r.json()).then(j=>{clearTimeout(tm); return j;}).catch(()=>{clearTimeout(tm); return {ok:false, error:'network'};});
+  return askOnce(code,9000).then(r=>{ if(r.error!=='network') return r;
+    return askOnce(code,9000).then(r2=>{ if(r2.error!=='network') return r2; return askOnce(code,9000); }); });
 }
 const ACT_KEY = 'mss_activation';
 let activation = null;
@@ -363,7 +368,8 @@ function doActivate(){
     shopName = document.getElementById('gateShopName').value.trim();
     if(!shopName){ toast('اكتب اسم المحل', true); return; }
   }
-  toast('بيتحقق من الكود...');
+  toast('بيتحقق من الكود... ممكن ياخد لحد نص دقيقة');
+  document.getElementById('gateMsg').innerHTML='<div style="background:#1e3a5f; color:#93c5fd; padding:10px 12px; border-radius:10px; font-size:13px; margin-bottom:8px;">⏳ بيتحقق من السيرفر... استنى</div>';
   askServer(code).then(r=>{
     if(r.ok){
       activation = {code, expiry:r.expiry, shopName, lastOk:Date.now()};
@@ -373,7 +379,8 @@ function doActivate(){
       return;
     }
     const m = {network:'مفيش نت أو السيرفر مش بيرد. جرب تاني بعد شوية', config:'التطبيق لسه مش متوصل بالسيرفر', invalid:'كود التفعيل مش صحيح', expired:'الكود ده منتهي الصلاحية', revoked:'الكود ده موقوف', other_device:'الكود ده مستخدم على موبايل تاني'};
-    toast(m[r.error]||'حصلت مشكلة، جرب تاني', true);
+    const txt=m[r.error]||'حصلت مشكلة، جرب تاني'; toast(txt, true);
+    document.getElementById('gateMsg').innerHTML='<div style="background:#7f1d1d; color:#fca5a5; padding:10px 12px; border-radius:10px; font-size:13px; margin-bottom:8px;">❌ '+txt+'</div>';
   });
 }
 function licText(){ return '📜 الاشتراك شغال لحد <b>'+fmtExpiry(activation.expiry)+'</b>'; }
