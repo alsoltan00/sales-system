@@ -180,6 +180,8 @@
       <div class="row"><input id="pImei" inputmode="numeric" placeholder="اختياري"><button class="btn-blue btn-sm" style="max-width:90px" onclick="openScan('imei')">📷 سكان</button></div>
       <label>باركود (للإكسسوارات، اختياري)</label>
       <div class="row"><input id="pBarcode" inputmode="numeric" placeholder="اختياري"><button class="btn-blue btn-sm" style="max-width:90px" onclick="openScan('barcode')">📷 سكان</button></div>
+      <details style="margin:8px 0;"><summary style="cursor:pointer;color:var(--gold);font-size:14px;">📱 تفاصيل الجهاز للملصق (اختياري)</summary>
+        <div id="detForm"></div></details>
       <div class="row">
         <div><label>سعر الشراء</label><input id="pBuy" type="number" inputmode="decimal" placeholder="0"></div>
         <div><label>سعر البيع</label><input id="pSell" type="number" inputmode="decimal" placeholder="0"></div>
@@ -516,6 +518,59 @@ function saveSale(){
 }
 
 // ===== المخزون =====
+
+// ===== تفاصيل الجهاز (اختياري) =====
+const DET_IDS={color:'Color',storage:'Storage',ram:'Ram',battery:'Battery',os:'Os',region:'Region',note:'Note'};
+// القوائم: [القيمة اللي بتتحفظ وتتطبع, الاسم اللي بيظهر في الاختيار]
+const DET_OPTS={
+  color:[['Black','أسود Black'],['White','أبيض White'],['Silver','فضي Silver'],['Gold','دهبي Gold'],['Space Gray','رمادي Space Gray'],['Graphite','جرافيت Graphite'],['Blue','أزرق Blue'],['Sierra Blue','Sierra Blue'],['Pacific Blue','Pacific Blue'],['Red','أحمر Red'],['Green','أخضر Green'],['Midnight Green','Midnight Green'],['Purple','بنفسجي Purple'],['Pink','وردي Pink'],['Rose Gold','Rose Gold'],['Yellow','أصفر Yellow'],['Orange','برتقالي Orange'],['Titanium','تيتانيوم Titanium']],
+  storage:['16GB','32GB','64GB','128GB','256GB','512GB','1TB'].map(x=>[x,x]),
+  ram:['2GB','3GB','4GB','6GB','8GB','12GB','16GB'].map(x=>[x,x]),
+  battery:['100','95','90','85','80','75','70','65','60','55','50'].map(x=>[x,x+'%']),
+  os:[['iOS 18','iOS 18'],['iOS 17','iOS 17'],['iOS 16','iOS 16'],['iOS 15','iOS 15'],['iOS 14','iOS 14'],['iOS 13','iOS 13'],['iOS 12','iOS 12'],['Android 15','Android 15'],['Android 14','Android 14'],['Android 13','Android 13'],['Android 12','Android 12'],['Android 11','Android 11'],['Android 10','Android 10']],
+  region:[['LL/A (USA)','LL/A أمريكي'],['ZA/A (Singapore)','ZA/A سنغافورة'],['ZP/A (Hong Kong)','ZP/A هونج كونج'],['J/A (Japan)','J/A ياباني'],['B/A (UK)','B/A بريطاني'],['CH/A (China)','CH/A صيني'],['ZD/A (UAE)','ZD/A إماراتي'],['Global','عالمي Global']]
+};
+const DET_LABELS={color:'اللون',storage:'السعة',ram:'الرام',battery:'صحة البطارية %',os:'النظام (iOS / أندرويد)',region:'النسخة / المنطقة'};
+// خانة اختيار + "أخرى" بتفتح خانة كتابة. الخانة المخفية (id=pre+Suffix) هي اللي بتتقرا وقت الحفظ.
+function pickField(pre,key,cur){
+  const id=pre+DET_IDS[key], opts=DET_OPTS[key];
+  const known=cur && opts.some(o=>o[0]===cur);
+  const other=cur && !known;
+  return '<div style="flex:1;min-width:46%"><label>'+DET_LABELS[key]+'</label><select id="'+id+'Sel" onchange="pickChange(\''+id+'\')"><option value="">— مش محدد —</option>'+
+    opts.map(o=>'<option value="'+esc(o[0])+'"'+(o[0]===cur?' selected':'')+'>'+esc(o[1])+'</option>').join('')+
+    '<option value="__other"'+(other?' selected':'')+'>أخرى (اكتب)</option></select>'+
+    '<input id="'+id+'" value="'+esc(cur||'')+'" placeholder="اكتب هنا" style="margin-top:4px;'+(other?'':'display:none')+'"'+(key==='battery'?' inputmode="numeric"':'')+'></div>';
+}
+function pickChange(id){
+  const sel=document.getElementById(id+'Sel'), inp=document.getElementById(id);
+  if(sel.value==='__other'){ inp.style.display=''; inp.value=''; inp.focus(); }
+  else { inp.style.display='none'; inp.value=sel.value; }
+}
+function detFormHtml(pre,d){
+  d=d||{};
+  return '<div class="row" style="flex-wrap:wrap">'+pickField(pre,'color',d.color)+pickField(pre,'storage',d.storage)+'</div>'+
+   '<div class="row" style="flex-wrap:wrap">'+pickField(pre,'ram',d.ram)+pickField(pre,'battery',d.battery)+'</div>'+
+   '<div class="row" style="flex-wrap:wrap">'+pickField(pre,'os',d.os)+pickField(pre,'region',d.region)+'</div>'+
+   '<label>ملاحظة</label><input id="'+pre+'Note" value="'+esc(d.note||'')+'" placeholder="مثال: ضمان سنة">';
+}
+function readDetails(pre){
+  const d={}; let any=false;
+  Object.keys(DET_IDS).forEach(k=>{ const el=document.getElementById(pre+DET_IDS[k]); let v=el?el.value.trim():''; if(k==='battery') v=normDigits(v).replace(/[^0-9]/g,''); if(v){ d[k]=v; any=true; } });
+  return any?d:null;
+}
+function clearDetails(pre){ const f=document.getElementById('detForm'); if(f && pre==='d') f.innerHTML=detFormHtml('d',{}); }
+function hasDetails(p){ return !!(p.details && Object.keys(p.details).some(k=>p.details[k])); }
+function editDetails(id){
+  const p=products.find(x=>x.id===id); if(!p) return;
+  document.getElementById('modalRoot').innerHTML='<div class="modal-bg" onclick="if(event.target===this)closeModal()"><div class="modal"><h3 style="font-size:15px;margin-bottom:6px;">📱 تفاصيل '+esc(p.name)+'</h3><div style="font-size:12px;color:var(--muted);margin-bottom:6px;">كله اختياري. اللي تسيبه "مش محدد" مش هيظهر على الملصق.</div>'+
+   detFormHtml('e',p.details)+
+   '<div class="row" style="margin-top:12px;"><button class="btn-gold" style="flex:1;" onclick="saveDetails(\''+id+'\')">حفظ</button><button class="btn-red" style="flex:1;" onclick="closeModal()">إلغاء</button></div></div></div>';
+}
+function saveDetails(id){
+  const p=products.find(x=>x.id===id); if(!p) return;
+  const d=readDetails('e'); if(d) p.details=d; else delete p.details;
+  save('mss_products',products); closeModal(); renderStock(); toast('اتحفظت التفاصيل ✅');
+}
 function addProduct(){
   const name = document.getElementById('pName').value.trim();
   const buy = parseFloat(document.getElementById('pBuy').value)||0;
@@ -525,10 +580,11 @@ function addProduct(){
   if(!name || sell<=0){ toast('اكتب اسم المنتج وسعر البيع', true); return; }
   const barcode=document.getElementById('pBarcode').value.trim();
   const serial=nextSerial();
-  products.push({id:'p'+Date.now(), serial, name, imei, barcode, buy, sell, qty});
+  const details=readDetails('d');
+  const np={id:'p'+Date.now(), serial, name, imei, barcode, buy, sell, qty}; if(details) np.details=details; products.push(np);
   save('mss_products', products); save('mss_settings', settings);
   ['pName','pBuy','pSell','pImei'].forEach(id=>document.getElementById(id).value='');
-  document.getElementById('pQty').value=1;
+  document.getElementById('pQty').value=1; clearDetails('d');
   renderStock(); toast('اتحفظ المنتج ✅');
 }
 function renderStock(){
@@ -540,7 +596,7 @@ function renderStock(){
   box.innerHTML = list.map(p=>'<div class="list-item"><div class="info"><div class="name">'+esc(p.name)+'</div><div class="sub">'+
     'رقم: '+esc(p.serial||'')+' · '+(p.imei? 'IMEI: '+esc(p.imei)+' · ':'')+(p.barcode? 'باركود: '+esc(p.barcode)+' · ':'')+'شراء '+fmt(p.buy)+' · بيع '+fmt(p.sell)+'</div>'+
     (p.qty<=1?'<span class="tag low">فاضل '+p.qty.toLocaleString('ar-EG')+'</span>':'')+
-    '</div><div style="display:flex; flex-direction:column; gap:6px; align-items:flex-end;"><div class="amount">'+p.qty.toLocaleString('ar-EG')+' قطعة</div><div class="row"><button class="btn-blue btn-sm" onclick="showLabel(\''+p.id+'\')">🏷️ باركود</button><button class="btn-blue btn-sm" onclick="editQty(\''+p.id+'\')">تعديل</button><button class="btn-red btn-sm" onclick="delProduct(\''+p.id+'\')">حذف</button></div></div></div>').join('');
+    '</div><div style="display:flex; flex-direction:column; gap:6px; align-items:flex-end;"><div class="amount">'+p.qty.toLocaleString('ar-EG')+' قطعة</div><div class="row"><button class="btn-blue btn-sm" onclick="showLabel(\''+p.id+'\')">🏷️ باركود</button><button class="btn-blue btn-sm" onclick="editDetails(\''+p.id+'\')">📱 تفاصيل</button><button class="btn-blue btn-sm" onclick="editQty(\''+p.id+'\')">تعديل</button><button class="btn-red btn-sm" onclick="delProduct(\''+p.id+'\')">حذف</button></div></div></div>').join('');
 }
 function editQty(id){
   const p = products.find(x=>x.id===id); if(!p) return;
@@ -780,6 +836,7 @@ function importData(ev){
 
 // ===== تشغيل =====
 if('serviceWorker' in navigator){ navigator.serviceWorker.register('sw.js').catch(()=>{}); }
+document.getElementById('detForm').innerHTML=detFormHtml('d',{});
 boot();
 
 // ===== سكان الباركود =====
@@ -852,12 +909,38 @@ function labelHtml(p){
 function showLabel(id){
   const p=products.find(x=>x.id===id); if(!p) return;
   if(!p.serial){ p.serial=nextSerial(); save('mss_products',products); save('mss_settings',settings); }
-  let html; try{ html=labelHtml(p); }catch(e){ html='<div class="receipt" style="text-align:center">تعذر رسم الباركود: '+esc(String(e&&e.message||e))+'<br>'+esc(p.serial)+'</div>'; }
-  document.getElementById('modalRoot').innerHTML='<div class="modal-bg" onclick="if(event.target===this)closeModal()"><div class="modal">'+html+'<div class="row"><div><label>عدد الملصقات</label><input id="lblCount" type="number" inputmode="numeric" value="1" min="1"></div><div><label>مقاس الملصق</label><select id="lblSize"><option value="40x30">٤٠×٣٠ مم</option><option value="50x30">٥٠×٣٠ مم</option><option value="30x20">٣٠×٢٠ مم</option></select></div></div><div class="row" style="margin-top:12px;"><button class="btn-blue" style="flex:1;" onclick="printLabels(\''+id+'\')">🖨️ طباعة</button><button class="btn-red" style="flex:1;" onclick="closeModal()">قفل</button></div></div></div>';
+  let html; try{ html=hasDetails(p)?'<div style="display:flex;justify-content:center;margin-bottom:10px"><div style="zoom:1.6;border:1px solid #888;background:#fff">'+stickerHtml(p,50,30)+'</div></div>':labelHtml(p); }catch(e){ html='<div class="receipt" style="text-align:center">تعذر رسم الباركود: '+esc(String(e&&e.message||e))+'<br>'+esc(p.serial)+'</div>'; }
+  document.getElementById('modalRoot').innerHTML='<div class="modal-bg" onclick="if(event.target===this)closeModal()"><div class="modal">'+html+'<div class="row"><div><label>عدد الملصقات</label><input id="lblCount" type="number" inputmode="numeric" value="1" min="1"></div><div><label>مقاس الملصق</label><select id="lblSize"><option value="40x30">٤٠×٣٠ مم</option><option value="50x30"'+(hasDetails(p)?' selected':'')+'>٥٠×٣٠ مم</option><option value="60x40">٦٠×٤٠ مم</option><option value="30x20">٣٠×٢٠ مم</option></select></div></div><div class="row" style="margin-top:12px;"><button class="btn-blue" style="flex:1;" onclick="printLabels(\''+id+'\')">🖨️ طباعة</button><button class="btn-red" style="flex:1;" onclick="closeModal()">قفل</button></div></div></div>';
 }
 function stickerHtml(p,w,h){
+  if(hasDetails(p)) return detailSticker(p,w,h);
   const bh=Math.max(7,h-13);
   return '<div class="sticker" style="width:'+w+'mm;height:'+h+'mm;box-sizing:border-box;padding:1mm 2mm;text-align:center;overflow:hidden;page-break-after:always;color:#000;background:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:1.15"><div style="font-size:6pt;white-space:nowrap;overflow:hidden;max-width:'+(w-4)+'mm">'+esc(p.name)+' · '+fmt(p.sell)+'</div><div style="width:'+(w-5)+'mm;height:'+bh+'mm">'+Code128.svg(p.serial,60)+'</div><div style="font:bold 8pt monospace;direction:ltr;letter-spacing:1px">'+esc(p.serial)+'</div></div>';
+}
+// ملصق بتفاصيل الجهاز (زي ملصق الآيفون): اسم، لون | سعة، كود | بطارية، منطقة | iOS، والباركود تحت
+function detailSticker(p,w,h){
+  const d=p.details||{}, ltr='direction:ltr;unicode-bidi:plaintext;';
+  const code=(p.imei||p.serial); // لو فيه IMEI بنرسمه (السكان بيلاقي المنتج بيه)، وإلا الرقم المتسلسل
+  const small=w<40||h<25;
+  const bat=d.battery?d.battery+'%':'';
+  const mem=(d.ram&&d.storage)?d.ram+'/'+d.storage:(d.ram?d.ram+' RAM':(d.storage||''));
+  const fs=small?4.6:(w>=60?7:5.6);
+  const row=(l,r,bold)=>(l||r)?'<div style="display:flex;justify-content:space-between;gap:2mm;'+(bold?'font-weight:bold;':'')+'"><span style="'+ltr+'">'+esc(l||'')+'</span><span style="'+ltr+'">'+esc(r||'')+'</span></div>':'';
+  let rows, n;
+  if(small){
+    const line=[d.color,mem,bat].filter(Boolean).join(' · ');
+    rows='<div style="font-weight:bold;white-space:nowrap;overflow:hidden;text-align:center;'+ltr+'">'+esc(p.name)+'</div>'+(line?'<div style="text-align:center;white-space:nowrap;overflow:hidden;'+ltr+'">'+esc(line)+'</div>':'');
+    n=line?2:1;
+  } else {
+    const list=[ '<div style="font-weight:bold;white-space:nowrap;overflow:hidden;'+ltr+'">'+esc(p.name)+'</div>',
+      row(d.color,mem,false), row(p.serial,bat,false), row(d.region,d.os,false),
+      d.note?'<div style="white-space:nowrap;overflow:hidden;'+ltr+'">'+esc(d.note)+'</div>':'' ].filter(Boolean);
+    rows=list.join(''); n=list.length;
+  }
+  const lineH=fs*0.3528*1.2;                 // ارتفاع السطر بالمم
+  const bh=Math.max(6,h-2-n*lineH-(small?2.6:3.4));
+  const numFs=small?5.5:7;
+  return '<div class="sticker" style="width:'+w+'mm;height:'+h+'mm;box-sizing:border-box;padding:1mm 2mm;overflow:hidden;page-break-after:always;color:#000;background:#fff;display:flex;flex-direction:column;justify-content:space-between;line-height:1.2;font-size:'+fs+'pt;direction:ltr"><div>'+rows+'</div><div style="width:100%;height:'+bh+'mm">'+Code128.svg(code,60)+'</div><div style="font:bold '+numFs+'pt monospace;text-align:center;letter-spacing:.5px">'+esc(code)+'</div></div>';
 }
 function printLabels(id){
   const p=products.find(x=>x.id===id); if(!p) return;
