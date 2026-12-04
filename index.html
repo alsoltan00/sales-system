@@ -162,7 +162,7 @@
 <div id="appRoot" class="hidden">
 <header>
   <h1 id="shopNameTitle">سيستم المبيعات</h1>
-  <p>شغال أوفلاين — بيانات المحل على الموبايل ده بس</p>
+  <p>شغال أوفلاين. بياناتك على موبايلك، والنسخة السحابية مشفّرة بباسوردك</p>
 </header>
 
 <main>
@@ -185,6 +185,11 @@
         <button class="btn-blue btn-sm" style="flex:1;" onclick="document.getElementById('importFile').click()">⬆️ استرجاع نسخة</button>
         <input type="file" id="importFile" accept=".json" class="hidden" onchange="importData(event)">
       </div>
+      <div class="row" style="margin-top:8px;">
+        <button class="btn-blue btn-sm" style="flex:1;" onclick="cryptOpen()">☁️ النسخ السحابي المشفّر</button>
+        <button class="btn-blue btn-sm" style="flex:1; background:#7f1d1d;" onclick="doLogout()">🚪 نقل البيانات لجهاز تاني وخروج من هنا</button>
+      </div>
+      <div id="cloudStatus" style="font-size:12px; color:var(--muted); margin-top:6px;"></div>
     </div>
   </section>
 
@@ -365,13 +370,34 @@ function askServer(code){
   return askOnce(code,9000).then(r=>{ if(r.error!=='network') return r;
     return askOnce(code,9000).then(r2=>{ if(r2.error!=='network') return r2; return askOnce(code,9000); }); });
 }
+// طلب GET لأي أكشن على السيرفر (٣ محاولات)
+function askAction(action, code){
+  const tryOnce = (ms)=>{
+    const ctl = (typeof AbortController!=='undefined') ? new AbortController() : null;
+    const tm = setTimeout(()=>{ if(ctl) ctl.abort(); }, ms);
+    const url = LICENSE_URL+'?action='+action+'&code='+encodeURIComponent(code)+'&device='+encodeURIComponent(deviceId())+'&_='+Date.now();
+    return fetch(url, ctl?{signal:ctl.signal}:{}).then(r=>r.json()).then(j=>{clearTimeout(tm); return j;}).catch(()=>{clearTimeout(tm); return {ok:false, error:'network'};});
+  };
+  if(LICENSE_URL.indexOf('PASTE')===0) return Promise.resolve({ok:false, error:'config'});
+  return tryOnce(9000).then(r=>{ if(r.error!=='network') return r;
+    return tryOnce(9000).then(r2=>{ if(r2.error!=='network') return r2; return tryOnce(9000); }); });
+}
+// رفع بيانات على السيرفر (POST عشان الحجم)
+function postServer(payload){
+  if(LICENSE_URL.indexOf('PASTE')===0) return Promise.resolve({ok:false, error:'config'});
+  const ctl = (typeof AbortController!=='undefined') ? new AbortController() : null;
+  const tm = setTimeout(()=>{ if(ctl) ctl.abort(); }, 30000);
+  return fetch(LICENSE_URL, {method:'POST', headers:{'Content-Type':'text/plain;charset=utf-8'}, body:JSON.stringify(payload), signal:ctl?ctl.signal:undefined})
+    .then(r=>r.json()).then(j=>{clearTimeout(tm); return j;}).catch(()=>{clearTimeout(tm); return {ok:false, error:'network'};});
+}
 const ACT_KEY = 'mss_activation';
 let activation = null;
 let products = [], sales = [], payments = [], settings = {counter:1};
 let cart = [];
 
 function load(k, def){ try{ const v = localStorage.getItem(k); return v ? JSON.parse(v) : def; }catch(e){ return def; } }
-function save(k, v){ localStorage.setItem(k, JSON.stringify(v)); }
+const DATA_KEYS = ['mss_products','mss_sales','mss_payments','mss_settings','mss_closings'];
+function save(k, v){ localStorage.setItem(k, JSON.stringify(v)); if(DATA_KEYS.indexOf(k)>=0) scheduleCloudPush(); }
 
 function fmt(n){ return (Math.round((+n||0)*100)/100).toLocaleString('ar-EG') + ' ج'; }
 function todayKey(){ const d=new Date(); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
@@ -440,7 +466,17 @@ function doActivate(){
       activation = {code, expiry:r.expiry, shopName, lastOk:Date.now()};
       save(ACT_KEY, activation);
       document.getElementById('gateCode').value='';
-      enterApp(); toast('تم التفعيل ✅ أهلاً بيك');
+      toast('⏳ بنشوف لو فيه نسخة سحابية للكود ده...');
+      askAction('load', code).then(l=>{
+        if(l.ok && l.data && l.data.__enc){
+          enterApp();
+          cryptUnlockModal(l.data);
+          return;
+        }
+        enterApp();
+        if(crypt){ scheduleCloudPush(); toast('تم التفعيل ✅ أهلاً بيك'); }
+        else { toast('تم التفعيل ✅ أهلاً بيك'); setTimeout(()=>cryptSetupModal(true), 800); }
+      });
       return;
     }
     const m = {network:'مفيش نت أو السيرفر مش بيرد. جرب تاني بعد شوية', config:'التطبيق لسه مش متوصل بالسيرفر', invalid:'كود التفعيل مش صحيح', expired:'الكود ده منتهي الصلاحية', revoked:'الكود ده موقوف', other_device:'الكود ده مستخدم على موبايل تاني'};
@@ -485,6 +521,7 @@ function showTab(t){
 
 // ===== الرئيسية =====
 function renderHome(){
+  updateCloudStatus();
   const tk = todayKey();
   const todaySales = sales.filter(s=>dateOf(s.ts)===tk);
   document.getElementById('stToday').textContent = fmt(todaySales.reduce((a,s)=>a+s.total,0));
@@ -576,8 +613,7 @@ function saveSale(){
   document.getElementById('saleCustomer').value=''; document.getElementById('salePaid').value='';
   document.getElementById('saleType').value='cash'; onSaleTypeChange();
   renderSell();
-  toast('اتحفظ البيع ✅');
-  showReceipt(done.id);
+  toast('اتحفظ البيع ✅ الفاتورة في تبويب الفواتير');
 }
 
 // ===== المخزون =====
@@ -872,8 +908,181 @@ function payDebt(name){
 }
 
 // ===== نسخ احتياطي =====
+function backupPayload(){
+  return {shop:activation.shopName, products, sales, payments, settings, closings:load('mss_closings',[]), exportedAt:new Date().toISOString()};
+}
+function applyBackup(d){
+  products = d.products||[]; sales = d.sales||[]; payments = d.payments||[]; settings = d.settings||settings;
+  save('mss_products',products); save('mss_sales',sales); save('mss_payments',payments); save('mss_settings',settings); if(d.closings) save('mss_closings',d.closings);
+}
+// ===== النسخ السحابي المشفّر (WebCrypto، المفتاح من باسورد صاحب المحل) =====
+const CRYPT_KEY = 'mss_crypt';
+let crypt = load(CRYPT_KEY, null);
+function b64e(buf){ let b=''; const u=new Uint8Array(buf); for(let i=0;i<u.length;i+=8192) b+=String.fromCharCode.apply(null,u.subarray(i,i+8192)); return btoa(b); }
+function b64d(str){ const b=atob(str); const u=new Uint8Array(b.length); for(let i=0;i<b.length;i++) u[i]=b.charCodeAt(i); return u.buffer; }
+function pbkdf(pw, saltB64){
+  return crypto.subtle.importKey('raw', new TextEncoder().encode(pw), 'PBKDF2', false, ['deriveKey'])
+    .then(km=>crypto.subtle.deriveKey({name:'PBKDF2', salt:new Uint8Array(b64d(saltB64)), iterations:150000, hash:'SHA-256'}, km, {name:'AES-GCM', length:256}, false, ['encrypt','decrypt']));
+}
+function wrapKey(dataKey, kek){
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  return crypto.subtle.exportKey('raw', dataKey).then(raw=>crypto.subtle.encrypt({name:'AES-GCM', iv}, kek, raw)).then(ct=>b64e(iv)+'.'+b64e(ct));
+}
+function unwrapKey(wrapped, kek){
+  const parts = wrapped.split('.');
+  return crypto.subtle.decrypt({name:'AES-GCM', iv:new Uint8Array(b64d(parts[0]))}, kek, b64d(parts[1]))
+    .then(raw=>crypto.subtle.importKey('raw', raw, 'AES-GCM', true, ['encrypt','decrypt']));
+}
+function dataKeyFromB64(k){ return crypto.subtle.importKey('raw', b64d(k), 'AES-GCM', false, ['encrypt','decrypt']); }
+function makeRecoveryKey(){
+  const chars='ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; const u=crypto.getRandomValues(new Uint8Array(20)); let g=[];
+  for(let i=0;i<4;i++){ let p=''; for(let j=0;j<5;j++) p+=chars[u[i*5+j]%32]; g.push(p); }
+  return g.join('-');
+}
+let cloudTimer = null;
+function scheduleCloudPush(){
+  if(!crypt || !activation) return;
+  if(cloudTimer) clearTimeout(cloudTimer);
+  cloudTimer = setTimeout(()=>{ cloudPushNow(); }, 8000);
+}
+function cloudPushNow(){
+  if(!crypt || !activation) return Promise.resolve({ok:false, error:'no_setup'});
+  return dataKeyFromB64(crypt.key).then(dk=>{
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    return crypto.subtle.encrypt({name:'AES-GCM', iv}, dk, new TextEncoder().encode(JSON.stringify(backupPayload())))
+      .then(ct=>{
+        const payload = {__enc:1, saltPw:crypt.saltPw, wrapPw:crypt.wrapPw, saltRec:crypt.saltRec, wrapRec:crypt.wrapRec, iv:b64e(iv), ct:b64e(ct)};
+        return postServer({action:'save', code:activation.code, device:deviceId(), data:payload});
+      });
+  }).then(r=>{
+    const el = document.getElementById('cloudStatus');
+    if(r.ok && el) el.textContent = '☁️ النسخ السحابي شغال (مشفّر). آخر رفع: ' + new Date().toLocaleString('ar-EG');
+    if(!r.ok) toast('معرفناش نرفع النسخة السحابية. هنحاول تاني مع أول تغيير', true);
+    return r;
+  }).catch(()=>{ toast('معرفناش نرفع النسخة السحابية. هنحاول تاني مع أول تغيير', true); return {ok:false, error:'network'}; });
+}
+function updateCloudStatus(){
+  const el = document.getElementById('cloudStatus'); if(!el) return;
+  el.textContent = crypt ? '☁️ النسخ السحابي شغال (مشفّر بباسوردك)' : '☁️ النسخ السحابي مش متفعّل';
+}
+function cryptOpen(){ if(crypt){ toast('النسخ السحابي شغال ✅ بينرفع تلقائي مع كل تغيير'); } else { cryptSetupModal(false); } }
+function cryptSetupModal(isFirst){
+  const html = '<div class="modal-bg"><div class="modal"><h3 style="font-size:15px;margin-bottom:6px;">☁️ تفعيل النسخ السحابي المشفّر</h3>'
+    + '<div style="font-size:12px;color:var(--muted);margin-bottom:8px; line-height:1.8;">بياناتك بتتشفّر على موبايلك قبل الرفع. محدش يقدر يقراها غير بالباسورد ده، ولا صاحب السيرفر نفسه. لو نسيته، مفتاح الاسترجاع (هيظهر مرة واحدة) هو البديل الوحيد.</div>'
+    + '<label>باسورد النسخة السحابية (٦ حروف أو أرقام على الأقل)</label><input id="cryptPw1" type="password" inputmode="text" style="direction:ltr; text-align:left;">'
+    + '<label>تأكيد الباسورد</label><input id="cryptPw2" type="password" inputmode="text" style="direction:ltr; text-align:left;">'
+    + '<div id="cryptErr" style="color:#fca5a5; font-size:12px; min-height:16px;"></div>'
+    + '<div class="row" style="margin-top:8px;"><button class="btn-gold btn-sm" style="flex:1;" onclick="cryptDoSetup()">تفعيل</button>'
+    + '<button class="btn-red btn-sm" style="flex:1;" onclick="closeModal()">'+(isFirst?'لاحقًا':'إلغاء')+'</button></div></div></div>';
+  document.getElementById('modalRoot').innerHTML = html;
+}
+function cryptDoSetup(){
+  const p1 = document.getElementById('cryptPw1').value, p2 = document.getElementById('cryptPw2').value;
+  const err = m=>{ document.getElementById('cryptErr').textContent = m; };
+  if(p1.length < 6){ err('الباسورد لازم ٦ حروف أو أرقام على الأقل'); return; }
+  if(p1 !== p2){ err('الباسوردين مش متطابقين'); return; }
+  err('⏳ ثانية واحدة...');
+  const saltPw = b64e(crypto.getRandomValues(new Uint8Array(16)));
+  const saltRec = b64e(crypto.getRandomValues(new Uint8Array(16)));
+  const recKey = makeRecoveryKey();
+  let dkRaw;
+  crypto.subtle.generateKey({name:'AES-GCM', length:256}, true, ['encrypt','decrypt'])
+    .then(dk=>crypto.subtle.exportKey('raw', dk).then(raw=>{ dkRaw = b64e(raw); return dk; }))
+    .then(dk=>Promise.all([pbkdf(p1, saltPw), pbkdf(recKey, saltRec)]).then(keks=>Promise.all([wrapKey(dk, keks[0]), wrapKey(dk, keks[1])])))
+    .then(w=>{
+      crypt = {saltPw, wrapPw:w[0], saltRec, wrapRec:w[1], key:dkRaw};
+      save(CRYPT_KEY, crypt);
+      cryptShowRecovery(recKey);
+    }).catch(()=>err('حصلت مشكلة، جرب تاني'));
+}
+function cryptShowRecovery(recKey){
+  const html = '<div class="modal-bg"><div class="modal"><h3 style="font-size:15px;margin-bottom:6px;">🔑 مفتاح الاسترجاع (مرة واحدة بس)</h3>'
+    + '<div style="font-size:12px;color:var(--muted);margin-bottom:8px; line-height:1.8;">لو نسيت الباسورد، ده السبيل الوحيد لاسترجاع بياناتك. اكتبه في مكان آمن أو صوّره، ومحدش يشوفه غيرك.</div>'
+    + '<div style="direction:ltr; text-align:center; font-size:18px; font-weight:bold; letter-spacing:1px; background:#0f172a; border:1px solid var(--gold); border-radius:10px; padding:12px; margin-bottom:8px;">'+recKey+'</div>'
+    + '<div class="row"><button class="btn-blue btn-sm" style="flex:1;" onclick="cryptCopyKey(\''+recKey+'\')">📋 نسخ المفتاح</button>'
+    + '<button class="btn-gold btn-sm" style="flex:1;" onclick="closeModal(); cloudPushNow();">تم، حفظته ✅</button></div></div></div>';
+  document.getElementById('modalRoot').innerHTML = html;
+}
+function cryptCopyKey(k){
+  const done = ()=>toast('اتنسخ المفتاح 📋');
+  if(navigator.clipboard && navigator.clipboard.writeText){ navigator.clipboard.writeText(k).then(done).catch(()=>{}); }
+  else { const t=document.createElement('textarea'); t.value=k; document.body.appendChild(t); t.select(); try{ document.execCommand('copy'); done(); }catch(e){} t.remove(); }
+}
+function cryptUnlockModal(payload){
+  const html = '<div class="modal-bg"><div class="modal"><h3 style="font-size:15px;margin-bottom:6px;">🔐 استرجاع بيانات المحل</h3>'
+    + '<div style="font-size:12px;color:var(--muted);margin-bottom:8px; line-height:1.8;">فيه نسخة مشفّرة من بيانات المحل على السيرفر'+(payload.savedAt?' (آخر حفظ: '+new Date(payload.savedAt).toLocaleString('ar-EG')+')':'')+'. اكتب الباسورد أو مفتاح الاسترجاع عشان ترجّعها.</div>'
+    + '<label>الباسورد</label><input id="cryptPwIn" type="password" inputmode="text" style="direction:ltr; text-align:left;">'
+    + '<div style="text-align:left; margin-bottom:6px;"><a href="#" style="font-size:12px; color:var(--gold);" onclick="cryptToggleRec(event)">نسيت الباسورد؟ استخدم مفتاح الاسترجاع</a></div>'
+    + '<div id="cryptErr" style="color:#fca5a5; font-size:12px; min-height:16px;"></div>'
+    + '<div class="row" style="margin-top:8px;"><button class="btn-gold btn-sm" style="flex:1;" onclick="cryptDoUnlock()">استرجاع البيانات</button>'
+    + '<button class="btn-red btn-sm" style="flex:1;" onclick="closeModal(); toast('+"'"+'اتخطيت الاسترجاع'+"'"+');">تخطي</button></div></div></div>';
+  document.getElementById('modalRoot').innerHTML = html;
+  window.__cloudPayload = payload;
+}
+function cryptToggleRec(ev){
+  ev.preventDefault();
+  const inp = document.getElementById('cryptPwIn');
+  if(inp.type === 'password'){ inp.type = 'text'; inp.placeholder = 'XXXXX-XXXXX-XXXXX-XXXXX'; }
+  else { inp.type = 'password'; inp.placeholder = ''; }
+}
+function cryptDoUnlock(){
+  const secret = document.getElementById('cryptPwIn').value.trim();
+  const err = m=>{ document.getElementById('cryptErr').textContent = m; };
+  const p = window.__cloudPayload; if(!p){ closeModal(); return; }
+  if(!secret){ err('اكتب الباسورد أو مفتاح الاسترجاع'); return; }
+  err('⏳ بنفك التشفير...');
+  const isRec = secret.indexOf('-') >= 0;
+  pbkdf(secret, isRec ? p.saltRec : p.saltPw)
+    .then(kek=>unwrapKey(isRec ? p.wrapRec : p.wrapPw, kek))
+    .then(dk=>crypto.subtle.decrypt({name:'AES-GCM', iv:new Uint8Array(b64d(p.iv))}, dk, b64d(p.ct))
+      .then(pt=>crypto.subtle.exportKey('raw', dk).then(raw=>({data:JSON.parse(new TextDecoder().decode(pt)), keyRaw:b64e(raw)}))))
+    .then(r=>{
+      if(!r.data.products || !r.data.sales) throw 0;
+      applyBackup(r.data);
+      crypt = {saltPw:p.saltPw, wrapPw:p.wrapPw, saltRec:p.saltRec, wrapRec:p.wrapRec, key:r.keyRaw};
+      save(CRYPT_KEY, crypt);
+      closeModal();
+      renderHome(); updateCloudStatus();
+      toast('اترجعت البيانات ✅ أهلاً بيك');
+    })
+    .catch(()=>err('الباسورد أو المفتاح غلط. جرب تاني'));
+}
+// ===== نقل البيانات لجهاز تاني وخروج =====
+function doLogout(){
+  if(!activation) return;
+  if(crypt){
+    if(!confirm('نقل البيانات لجهاز تاني وخروج من هنا:\n١) هنرفع نسخة مشفّرة على السيرفر (محدش يقدر يقراها غير بالباسورد)\n٢) هنفك الكود من الموبايل ده\n٣) على الجهاز الجديد فعّل بنفس الكود واكتب الباسورد أو مفتاح الاسترجاع\n\nكمّل؟')) return;
+    toast('⏳ بنرفع النسخة المشفّرة...');
+    cloudPushNow().then(p=>{
+      if(!p.ok){
+        if(!confirm('مقدرناش نرفع النسخة على السيرفر (مفيش نت؟).\nلو كملت، البيانات مش هتنتقل للجهاز الجديد.\nكمّل من غير رفع؟')) return;
+      }
+      toast('⏳ بنفك الكود من الموبايل ده...');
+      askAction('release', activation.code).then(r=>{
+        if(!r.ok){ toast('معرفناش نفك الكود. محتاج نت، جرب تاني', true); return; }
+        localStorage.removeItem(ACT_KEY);
+        if(confirm('اتفك الكود ✅\nتحب تمسح بيانات المحل من الموبايل ده؟ (اختار موافق لو الموبايل ده مش هيتستخدم للمحل تاني)')){
+          DATA_KEYS.concat([CRYPT_KEY]).forEach(k=>localStorage.removeItem(k));
+        }
+        location.reload();
+      });
+    });
+    return;
+  }
+  if(!confirm('النسخ السحابي مش متفعّل.\nهننزّل ملف نسخة احتياطية على الموبايل ده (ابعته للجهاز الجديد واسترجعه من هناك)، وبعدين هنفك الكود.\n\nكمّل؟')) return;
+  exportData();
+  toast('⏳ بنفك الكود من الموبايل ده...');
+  askAction('release', activation.code).then(r=>{
+    if(!r.ok){ toast('معرفناش نفك الكود. محتاج نت، جرب تاني', true); return; }
+    localStorage.removeItem(ACT_KEY);
+    if(confirm('اتفك الكود ✅\nتحب تمسح بيانات المحل من الموبايل ده؟ (اختار موافق لو الموبايل ده مش هيتستخدم للمحل تاني)')){
+      DATA_KEYS.forEach(k=>localStorage.removeItem(k));
+    }
+    location.reload();
+  });
+}
 function exportData(){
-  const data = {shop:activation.shopName, products, sales, payments, settings, closings:load('mss_closings',[]), exportedAt:new Date().toISOString()};
+  const data = backupPayload();
   const blob = new Blob([JSON.stringify(data,null,2)], {type:'application/json'});
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
@@ -888,8 +1097,7 @@ function importData(ev){
     try{
       const d = JSON.parse(r.result);
       if(!d.products || !d.sales) throw 0;
-      products = d.products; sales = d.sales; payments = d.payments||[]; settings = d.settings||settings;
-      save('mss_products',products); save('mss_sales',sales); save('mss_payments',payments); save('mss_settings',settings); if(d.closings) save('mss_closings',d.closings);
+      applyBackup(d);
       renderHome(); toast('اترجعت النسخة ✅');
     }catch(e){ toast('الملف مش صح', true); }
   };
