@@ -1,5 +1,5 @@
-const CACHE = 'mss-v15';
-const FILES = ['./', 'index.html', 'manifest.json', 'html5-qrcode.min.js', 'qrcode.js', 'icon-192.png', 'icon-512.png'];
+const CACHE = 'mss-v16';
+const FILES = ['./', 'index.html', 'manifest.json', 'html5-qrcode.min.js', 'qrcode.js'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => Promise.all(FILES.map(f=>c.add(f).catch(()=>{})))).then(() => self.skipWaiting()));
 });
