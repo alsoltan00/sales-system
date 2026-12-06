@@ -121,8 +121,10 @@
     .list-item{padding:13px 16px;}
   }
 
+  #receiptPrint{display:none;}
   @media print{
     body *{visibility:hidden;}
+    #receiptPrint{display:block;}
     #receiptPrint, #receiptPrint *{visibility:visible;}
     #receiptPrint{position:absolute; top:0; right:0; left:0; background:#fff;}
   }
@@ -392,6 +394,104 @@ function postServer(payload){
   return fetch(LICENSE_URL, {method:'POST', headers:{'Content-Type':'text/plain;charset=utf-8'}, body:JSON.stringify(payload), signal:ctl?ctl.signal:undefined})
     .then(r=>r.json()).then(j=>{clearTimeout(tm); return j;}).catch(()=>{clearTimeout(tm); return {ok:false, error:'network'};});
 }
+
+// ===== حماية الوقت (ساعة موثّقة من السيرفر + كشف تغيير تاريخ الموبايل) =====
+const CLK_KEY='mss_clock', CLK_TOL=300000, CLK_BACK_TOL=120000, CLK_FRESH=600000, CLK_EVERY=300000;
+let clk=(function(){ try{ return JSON.parse(localStorage.getItem(CLK_KEY))||{}; }catch(e){ return {}; } })();
+let clkGoodPerf=null;
+let clkBusy=false, clkBackBad=false;
+function clkSave(){ try{ localStorage.setItem(CLK_KEY, JSON.stringify(clk)); }catch(e){} }
+function clkFresh(){ return clkGoodPerf!==null && (performance.now()-clkGoodPerf)<=CLK_FRESH && !clk.driftBad; }
+function nowMs(){ return clkFresh() ? Date.now()+(clk.offset||0) : Date.now(); }
+function clkU(){ return clkFresh() ? undefined : 1; }
+function lastEntryTs(){
+  let m=0;
+  const f=a=>(a||[]).forEach(x=>{ if(x && !x.s && x.ts>m) m=x.ts; });
+  try{ f(sales); f(payments); f(load('mss_closings',[])); }catch(e){}
+  return m;
+}
+function clkLocalCheck(){
+  const d=Date.now();
+  const last=Math.max(clk.lastSeen||0, lastEntryTs());
+  clkBackBad = d < last-CLK_BACK_TOL;
+  if(!clkBackBad && !clk.driftBad && d>(clk.lastSeen||0)){ clk.lastSeen=d; clkSave(); }
+}
+function clockBlocked(){ clkLocalCheck(); return clk.driftBad ? 'drift' : (clkBackBad ? 'back' : null); }
+function clkAgo(ms){
+  const a=Math.abs(ms), m=Math.round(a/60000), h=Math.round(a/3600000), d=Math.round(a/86400000);
+  return d>=1 ? d.toLocaleString('ar-EG')+' يوم' : (h>=1 ? h.toLocaleString('ar-EG')+' ساعة' : m.toLocaleString('ar-EG')+' دقيقة');
+}
+function showClockBlock(reason){
+  const msg = reason==='drift'
+    ? 'تاريخ أو ساعة الموبايل مختلفة عن الوقت الحقيقي'+(clk.drift?' (الفرق حوالي '+clkAgo(clk.drift)+')':'')+'. صلّح التاريخ والوقت من إعدادات الموبايل (خليهم تلقائي)، وبعدين دوس "إعادة الفحص". محتاج نت للفحص.'
+    : 'ساعة الموبايل رجعت لورا عن آخر عملية اتسجلت. صلّح التاريخ والوقت من الإعدادات (خليهم تلقائي) وبعدين دوس "إعادة الفحص". لو مفيش نت، هيتأكد أول ما النت يرجع.';
+  document.getElementById('modalRoot').innerHTML='<div class="modal-bg"><div class="modal"><h3 style="font-size:16px;margin-bottom:8px;color:var(--red);">⛔ مينفعش تسجّل دلوقتي</h3><div style="font-size:14px;line-height:1.7;">'+msg+'</div><div class="row" style="margin-top:12px;"><button class="btn-gold" style="flex:1;" onclick="clkRecheck()">🔄 إعادة الفحص</button><button class="btn-red" style="flex:1;" onclick="closeModal()">قفل</button></div></div></div>';
+}
+function clockGuard(){
+  const r=clockBlocked();
+  if(r){ showClockBlock(r); clkSync(true); return false; }
+  if(!clkFresh()) clkSync();
+  return true;
+}
+function clkRecheck(){
+  clkSync(true).then(()=>{
+    const r=clockBlocked();
+    if(r){ toast('لسه الوقت مش مظبوط', true); showClockBlock(r); }
+    else { closeModal(); toast('الوقت مظبوط ✅'); }
+  });
+}
+function clkFetchServerTime(){
+  const t0=Date.now(), p0=performance.now();
+  return fetch('./sw.js?_tp='+t0+Math.random().toString(36).slice(2,6), {method:'HEAD', cache:'no-store'})
+    .then(r=>{
+      const dh=r.headers.get('date'); if(!dh) throw new Error('nodate');
+      const age=parseInt(r.headers.get('age')||'0',10)||0;
+      const ms=Date.parse(dh); if(isNaN(ms)) throw new Error('baddate');
+      return ms + age*1000 + (performance.now()-p0)/2;
+    })
+    .catch(()=>{
+      const p1=performance.now();
+      return fetch('https://worldtimeapi.org/api/timezone/Etc/UTC?_='+Date.now(), {cache:'no-store'}).then(r=>r.json())
+        .then(j=>{ if(!j||!j.unixtime) throw new Error('bad'); return j.unixtime*1000 + (performance.now()-p1)/2; });
+    });
+}
+let clkPending=null, clkGen=0;
+function clkSync(force){
+  if(clkPending && !force) return clkPending;
+  const myGen=++clkGen;
+  clkPending = clkFetchServerTime().then(server=>{
+    if(myGen!==clkGen) return;
+    const dev=Date.now(), drift=server-dev;
+    if(Math.abs(drift)>CLK_TOL){
+      clk.driftBad=true; clk.drift=drift; clk.lastCheck=server; clkSave();
+      return;
+    }
+    const lo=(clk.lastGoodServer||0)-CLK_TOL, hi=server+CLK_TOL;
+    let changed=false;
+    const fix=a=>(a||[]).forEach(x=>{ if(x && x.u){ delete x.u; if(!(x.ts>=lo && x.ts<=hi)) x.s=1; changed=true; } });
+    fix(sales); fix(payments);
+    const cl=load('mss_closings',[]); const cch=cl.some(x=>x&&x.u); fix(cl);
+    if(changed){ save('mss_sales',sales); save('mss_payments',payments); if(cch) save('mss_closings',cl); }
+    clk.driftBad=false; clk.drift=0; clk.offset=server-dev; clk.lastGoodServer=server; clk.lastCheck=server;
+    clkBackBad=false;
+    clk.lastSeen=Math.max(lastEntryTs(), server); clkGoodPerf=performance.now(); clkSave();
+  }).catch(()=>{}).then(()=>{ if(myGen===clkGen) clkPending=null; });
+  return clkPending;
+}
+function clkLine(){
+  const r=clockBlocked();
+  if(r) return '<div style="margin-top:6px;color:var(--red);">⛔ مشكلة في وقت الموبايل — التسجيل متوقف لحد ما يتظبط</div>';
+  if(clkFresh()) return '<div style="margin-top:6px;color:var(--green);">🕒 الوقت موثّق من السيرفر ✅</div>';
+  return '<div style="margin-top:6px;color:var(--muted);">🕒 الوقت لسه مش موثّق (مفيش نت) — هيتوثّق أول ما النت يرجع</div>';
+}
+function clkStart(){
+  setInterval(()=>{ clkLocalCheck(); },15000);
+  setInterval(()=>{ if(!document.hidden) clkSync(); },CLK_EVERY);
+  document.addEventListener('visibilitychange',()=>{ if(!document.hidden){ clkLocalCheck(); clkSync(); } });
+  window.addEventListener('online',()=>clkSync());
+  clkLocalCheck(); clkSync();
+}
+
 const ACT_KEY = 'mss_activation';
 let activation = null;
 let products = [], sales = [], payments = [], settings = {counter:1};
@@ -402,7 +502,7 @@ const DATA_KEYS = ['mss_products','mss_sales','mss_payments','mss_settings','mss
 function save(k, v){ localStorage.setItem(k, JSON.stringify(v)); if(DATA_KEYS.indexOf(k)>=0) scheduleCloudPush(); }
 
 function fmt(n){ return (Math.round((+n||0)*100)/100).toLocaleString('ar-EG') + ' ج'; }
-function todayKey(){ const d=new Date(); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
+function todayKey(){ const d=new Date(nowMs()); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
 function dateOf(ts){ const d=new Date(ts); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
 function toast(msg, err){ const t=document.createElement('div'); t.className='toast'+(err?' err':''); t.textContent=msg; document.body.appendChild(t); setTimeout(()=>t.remove(),2600); }
 function esc(s){ return String(s||'').replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
@@ -435,7 +535,7 @@ function verifyNow(blocking){
       activation.expiry=r.expiry; activation.lastOk=Date.now(); if(r.shop && !activation.shopName) activation.shopName=r.shop;
       save(ACT_KEY, activation);
       if(blocking || document.getElementById('appRoot').classList.contains('hidden')){ enterApp(); }
-      else if(document.getElementById('licStatus')) document.getElementById('licStatus').innerHTML = licText();
+      else if(document.getElementById('licStatus')) document.getElementById('licStatus').innerHTML = licText()+clkLine();
       return;
     }
     if(r.error==='network' || r.error==='config'){ return; } // السيرفر مش متاح: كمّل في فترة السماح
@@ -607,6 +707,7 @@ function saleKind(s){
   return {cls:'cash', label:'نقدي'};
 }
 function saveSale(){
+  if(!clockGuard()) return;
   if(!cart.length){ toast('الفاتورة فاضية', true); return; }
   const type = document.getElementById('saleType').value;
   const customer = document.getElementById('saleCustomer').value.trim();
@@ -625,7 +726,7 @@ function saveSale(){
   }
   cart.forEach(c=>{ if(c.productId){ const p=products.find(x=>x.id===c.productId); p.qty -= c.qty; } });
   const invNo = 'ف-' + String(settings.counter++).padStart(4,'0');
-  sales.push({id:'s'+Date.now()+Math.random().toString(36).slice(2,6), invNo, ts:Date.now(), items:cart.slice(), total, profit, paid, customer, type, employee:(settings.employee||'')});
+  sales.push({id:'s'+Date.now()+Math.random().toString(36).slice(2,6), invNo, ts:nowMs(), u:clkU(), items:cart.slice(), total, profit, paid, customer, type, employee:(settings.employee||'')});
   save('mss_products', products); save('mss_sales', sales); save('mss_settings', settings);
   const done = sales[sales.length-1];
   cart = [];
@@ -739,7 +840,7 @@ function renderSales(){
     const d = new Date(s.ts);
     const k = saleKind(s);
     const rest = (k.cls!=='cash' && (s.total-s.paid)>0) ? ' — متبقي '+fmt(s.total-s.paid) : '';
-    return '<div class="list-item" onclick="showReceipt(\''+s.id+'\')" style="cursor:pointer;"><div class="info"><div class="name">'+s.invNo+(s.customer?' — '+esc(s.customer):'')+'</div><div class="sub">'+d.toLocaleDateString('ar-EG')+' '+d.toLocaleTimeString('ar-EG',{hour:'2-digit',minute:'2-digit'})+' · '+s.items.reduce((a,i)=>a+i.qty,0).toLocaleString('ar-EG')+' قطعة</div><span class="tag '+k.cls+'">'+k.label+rest+'</span></div><div style="font-weight:bold">'+fmt(s.total)+'</div></div>';
+    return '<div class="list-item" onclick="showReceipt(\''+s.id+'\')" style="cursor:pointer;"><div class="info"><div class="name">'+s.invNo+(s.customer?' — '+esc(s.customer):'')+'</div><div class="sub">'+d.toLocaleDateString('ar-EG')+' '+d.toLocaleTimeString('ar-EG',{hour:'2-digit',minute:'2-digit'})+' · '+s.items.reduce((a,i)=>a+i.qty,0).toLocaleString('ar-EG')+' قطعة</div><span class="tag '+k.cls+'">'+k.label+rest+'</span>'+((s.s||s.u)?' <span class="tag debt">⚠️ وقت غير موثّق</span>':'')+'</div><div style="font-weight:bold">'+fmt(s.total)+'</div></div>';
   }).join('');
 }
 function showReceipt(id){
@@ -750,6 +851,7 @@ function showReceipt(id){
   const html = '<div class="receipt" id="rcpt"><h3>'+esc(shopName)+'</h3><div class="center">فاتورة بيع</div><hr>'+
     '<div class="r-line"><span>رقم الفاتورة:</span><span>'+s.invNo+'</span></div>'+
     '<div class="r-line"><span>نوع البيع:</span><span>'+k.label+'</span></div>'+
+    ((s.s||s.u)?'<div class="r-line"><span>⚠️ وقت الفاتورة غير موثّق</span><span></span></div>':'')+
     (s.employee?'<div class="r-line"><span>الموظف:</span><span>'+esc(s.employee)+'</span></div>':'')+
     '<div class="r-line"><span>التاريخ:</span><span>'+d.toLocaleDateString('ar-EG')+' '+d.toLocaleTimeString('ar-EG',{hour:'2-digit',minute:'2-digit'})+'</span></div>'+
     (s.customer?'<div class="r-line"><span>العميل:</span><span>'+esc(s.customer)+'</span></div>':'')+
@@ -758,7 +860,8 @@ function showReceipt(id){
     '<hr><div class="r-line total"><span>الإجمالي:</span><span>'+fmt(s.total)+'</span></div>'+
     ((k.cls==='debt'||k.cls==='down')?'<div class="r-line"><span>'+(k.cls==='down'?'المقدم المدفوع:':'المدفوع:')+'</span><span>'+fmt(s.paid)+'</span></div><div class="r-line"><span>المتبقي:</span><span>'+fmt(s.total-s.paid)+'</span></div>':'')+
     '<hr><div class="center">شكراً لتعاملكم معنا 🙏</div></div>';
-  document.getElementById('modalRoot').innerHTML = '<div class="modal-bg" onclick="if(event.target===this)closeModal()"><div class="modal">'+html+
+  const htmlModal = html.slice(0, -'</div>'.length) + invoiceHistoryHtml(s) + '</div>';
+  document.getElementById('modalRoot').innerHTML = '<div class="modal-bg" onclick="if(event.target===this)closeModal()"><div class="modal">'+htmlModal+
     '<div class="row" style="margin-top:12px;"><button class="btn-blue" style="flex:1;" onclick="printReceipt()">🖨️ طباعة</button><button class="btn-red" style="flex:1;" onclick="closeModal()">قفل</button></div></div></div>';
   document.getElementById('receiptPrint').innerHTML = html;
 }
@@ -891,11 +994,12 @@ function printClose(){
   window.print();
 }
 function doClose(){
+  if(!clockGuard()) return;
   const emp=document.getElementById('closeEmp').value.trim();
   if(!emp){ toast('اكتب اسم الموظف', true); return; }
   const c=closeData(); const v=document.getElementById('closeCash').value; const actual=v===''?null:+v;
   const cl=load('mss_closings',[]);
-  cl.push({id:'c'+Date.now(), ts:Date.now(), day:c.day, employee:emp, count:c.list.length, total:c.total, profit:c.profit, drawer:c.drawer, actual, invoices:c.list.map(x=>x.invNo)});
+  cl.push({id:'c'+Date.now(), ts:nowMs(), u:clkU(), day:c.day, employee:emp, count:c.list.length, total:c.total, profit:c.profit, drawer:c.drawer, actual, invoices:c.list.map(x=>x.invNo)});
   save('mss_closings',cl);
   const html=closeReportHtml(c,emp,actual);
   document.getElementById('receiptPrint').innerHTML=html;
@@ -939,14 +1043,119 @@ function renderDebts(){
     '<h3 class="section-title">🧾 فواتير آجل / مقدم جهاز</h3>'+
     (details || '<div class="empty">مفيش فواتير آجل</div>');
 }
+function debtOwed(name){
+  let o=0;
+  sales.filter(x=>(x.type==='debt'||x.type==='down')&&x.customer===name).forEach(x=>{ o+=x.total-x.paid; });
+  payments.filter(p=>p.customer===name).forEach(p=>{ o-=p.amount; });
+  return Math.max(0,o);
+}
+function creditSalesOf(name){
+  return sales.filter(s=>(s.type==='debt'||s.type==='down') && s.customer===name).slice().sort((a,b)=>a.ts-b.ts);
+}
+function allocPayments(name){
+  // يرجع كل دفعة مع توزيعها على الفواتير (الأقدم الأول). الدفعات القديمة اللي ملهاش توزيع بتتحسب FIFO.
+  const list=creditSalesOf(name);
+  const cap={}; list.forEach(x=>cap[x.id]=Math.max(0, x.total - x.paid));
+  const out=[];
+  payments.filter(p=>p.customer===name).slice().sort((a,b)=>a.ts-b.ts).forEach(p=>{
+    if(p.alloc && p.alloc.length){
+      const a=[];
+      p.alloc.forEach(al=>{
+        if(cap[al.saleId]!==undefined){ const t=Math.min(cap[al.saleId], al.amount); cap[al.saleId]-=t; if(t>0) a.push({saleId:al.saleId, amount:t}); }
+        else a.push({saleId:al.saleId, amount:al.amount});
+      });
+      out.push({id:p.id, ts:p.ts, amount:p.amount, alloc:a});
+      return;
+    }
+    let left=p.amount; const a=[];
+    for(const x of list){
+      if(left<=0) break;
+      if(cap[x.id]<=0) continue;
+      const t=Math.min(cap[x.id], left); cap[x.id]-=t; left-=t; a.push({saleId:x.id, amount:t});
+    }
+    out.push({id:p.id, ts:p.ts, amount:p.amount, alloc:a, legacy:true});
+  });
+  return out;
+}
+function invoicePayments(s){
+  if(!s || !s.customer) return [];
+  const rows=[];
+  allocPayments(s.customer).forEach(p=>{
+    p.alloc.forEach(a=>{ if(a.saleId===s.id && a.amount>0) rows.push({ts:p.ts, amount:a.amount, legacy:p.legacy}); });
+  });
+  return rows.sort((a,b)=>a.ts-b.ts);
+}
+function invoiceTotals(s){
+  const rows=invoicePayments(s);
+  const settled=rows.reduce((a,r)=>a+r.amount,0);
+  const paid=(s.paid||0)+settled;
+  return {rows, settled, paid, left:Math.max(0, s.total-paid)};
+}
+function invoiceHistoryHtml(s){
+  if(!(s.type==='debt'||s.type==='down')) return '';
+  const t=invoiceTotals(s);
+  const rows=[];
+  if((s.paid||0)>0) rows.push({ts:s.ts, amount:s.paid, note:'مقدم عند البيع'});
+  t.rows.forEach(r=>rows.push({ts:r.ts, amount:r.amount, note:''}));
+  rows.sort((a,b)=>b.ts-a.ts);
+  const dstr=ts=>{ const d=new Date(ts); return d.toLocaleDateString('ar-EG')+' '+d.toLocaleTimeString('ar-EG',{hour:'2-digit',minute:'2-digit'}); };
+  return '<hr><div style="font-size:12.5px;color:#555;margin-bottom:4px;">سداد الفاتورة</div>'+
+    (rows.length?rows.map(r=>'<div class="r-line"><span>'+dstr(r.ts)+(r.note?' · '+r.note:'')+'</span><span>'+fmt(r.amount)+'</span></div>').join('')
+      :'<div style="font-size:13px;color:#555;">مفيش سداد لسه.</div>')+
+    '<div class="r-line total"><span>إجمالي المدفوع:</span><span>'+fmt(t.paid)+'</span></div>'+
+    '<div class="r-line"><span>المتبقي:</span><span>'+fmt(t.left)+'</span></div>';
+}
+function makeAlloc(name, amount){
+  const list=creditSalesOf(name);
+  const cap={}; list.forEach(x=>cap[x.id]=Math.max(0, x.total - x.paid));
+  allocPayments(name).forEach(p=>{ p.alloc.forEach(a=>{ if(cap[a.saleId]!==undefined) cap[a.saleId]=Math.max(0, cap[a.saleId]-a.amount); }); });
+  const alloc=[]; let left=amount;
+  for(const x of list){
+    if(left<=0) break;
+    if(cap[x.id]<=0) continue;
+    const t=Math.min(cap[x.id], left); cap[x.id]-=t; left-=t; alloc.push({saleId:x.id, amount:t});
+  }
+  return alloc;
+}
+let payName=null, payOwed=0;
 function payDebt(name){
-  const v = prompt('المبلغ اللي هيسدده "'+name+'":');
-  if(v===null) return;
-  const amount = parseFloat(v);
-  if(isNaN(amount) || amount<=0){ toast('رقم غير صحيح', true); return; }
-  payments.push({id:'pay'+Date.now(), ts:Date.now(), customer:name, amount});
+  if(!clockGuard()) return;
+  payName=name;
+  payOwed=debtOwed(name);
+  document.getElementById('modalRoot').innerHTML='<div class="modal-bg" onclick="if(event.target===this)closeModal()"><div class="modal">'+
+    '<h3 style="font-size:16px;margin-bottom:6px;color:var(--gold);">💰 تسديد</h3>'+
+    '<div style="font-weight:bold;margin-bottom:6px;">'+esc(name)+'</div>'+
+    '<div style="font-size:13px;color:var(--muted);">المتبقي عليه دلوقتي</div>'+
+    '<div style="font-size:22px;font-weight:bold;color:var(--gold);margin:2px 0 10px;">'+fmt(payOwed)+'</div>'+
+    '<label>المبلغ المدفوع</label>'+
+    '<input id="payAmount" type="number" inputmode="decimal" placeholder="0" oninput="payPreview()">'+
+    '<div id="payLeft" style="font-size:13px;color:var(--muted);margin-top:6px;"></div>'+
+    '<div class="row" style="margin-top:12px;"><button class="btn-green" style="flex:1;" onclick="confirmPay()">تأكيد</button><button class="btn-red" style="flex:1;" onclick="closeModal()">إلغاء</button></div></div></div>';
+  setTimeout(()=>{const i=document.getElementById('payAmount'); if(i) i.focus();},50);
+}
+function payPreview(){
+  const el=document.getElementById('payLeft'); if(!el) return;
+  const raw=document.getElementById('payAmount').value.trim();
+  const v=parseFloat(raw);
+  if(raw==='' || isNaN(v)){ el.textContent='اكتب المبلغ اللي اتدفع.'; return; }
+  if(v<=0){ el.innerHTML='<span style="color:var(--red);">المبلغ لازم يكون أكبر من صفر.</span>'; return; }
+  if(v>payOwed){ el.innerHTML='<span style="color:var(--red);">أكبر من المتبقي ('+fmt(payOwed)+').</span>'; return; }
+  el.innerHTML='المتبقي بعد السداد: <b style="color:var(--gold);">'+fmt(payOwed-v)+'</b>';
+}
+function confirmPay(){
+  if(!payName) return;
+  if(!clockGuard()) return;
+  const raw=document.getElementById('payAmount').value.trim();
+  const v=parseFloat(raw);
+  if(raw==='' || isNaN(v)){ toast('اكتب المبلغ المدفوع', true); return; }
+  if(v<=0){ toast('المبلغ لازم يكون أكبر من صفر', true); return; }
+  if(v>payOwed){ toast('المبلغ أكبر من المتبقي ('+fmt(payOwed)+')', true); return; }
+  const alloc=makeAlloc(payName, v);
+  payments.push({id:'pay'+Date.now()+Math.random().toString(36).slice(2,6), ts:nowMs(), u:clkU(), customer:payName, amount:v, alloc});
   save('mss_payments', payments);
-  renderDebts(); toast('اتسجل التسديد ✅');
+  const left=payOwed-v;
+  closeModal(); payName=null; payOwed=0;
+  renderDebts(); toast('اتسجل التسديد '+fmt(v)+' · المتبقي '+fmt(left)+' ✅');
 }
 
 // ===== نسخ احتياطي =====
@@ -1159,6 +1368,7 @@ function importData(ev){
 })();
 if('serviceWorker' in navigator){ navigator.serviceWorker.register('sw.js').catch(()=>{}); }
 document.getElementById('detForm').innerHTML=detFormHtml('d',{});
+clkStart();
 boot();
 
 // ===== سكان الباركود =====
