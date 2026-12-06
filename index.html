@@ -45,7 +45,7 @@
   .list-item .sub{font-size:12px; color:var(--muted); margin-top:3px;}
   .list-item .amount{font-weight:bold; white-space:nowrap;}
   .tag{display:inline-block; font-size:11px; padding:2px 8px; border-radius:20px; margin-top:4px;}
-  .tag.cash{background:#14532d; color:#86efac;} .tag.debt{background:#7f1d1d; color:#fca5a5;}
+  .tag.cash{background:#14532d; color:#86efac;} .tag.debt{background:#7f1d1d; color:#fca5a5;} .tag.down{background:#78350f; color:#fcd34d;}
   .tag.low{background:#7c2d12; color:#fdba74;}
   nav{position:fixed; bottom:0; left:0; right:0; background:#0b1220; border-top:1px solid #334155; display:flex; z-index:20; padding-bottom:env(safe-area-inset-bottom);}
   nav button{flex:1; background:none; color:var(--muted); font-size:11px; padding:8px 2px 10px; border-radius:0; font-weight:normal;}
@@ -220,7 +220,7 @@
       <h3 style="font-size:15px; margin-bottom:8px;">🧾 الفاتورة الحالية</h3>
       <div id="cartBox"><div class="empty">الفاتورة فاضية</div></div>
       <div id="cartTotal" style="font-weight:bold; font-size:17px; margin-top:8px; text-align:left;"></div>
-      <label>اسم العميل (إجباري لو البيع آجل)</label>
+      <label>اسم العميل (إجباري لو آجل أو مقدم)</label>
       <input id="saleCustomer" placeholder="اسم العميل">
       <div class="row">
         <div>
@@ -228,10 +228,11 @@
           <select id="saleType" onchange="onSaleTypeChange()">
             <option value="cash">نقدي (كاش)</option>
             <option value="debt">آجل (عليه)</option>
+            <option value="down">مقدم جهاز</option>
           </select>
         </div>
         <div id="paidBox" class="hidden">
-          <label>المدفوع دلوقتي</label>
+          <label id="paidLabel">المدفوع دلوقتي</label>
           <input id="salePaid" type="number" inputmode="decimal" placeholder="0">
         </div>
       </div>
@@ -534,7 +535,7 @@ function renderHome(){
   document.getElementById('stStock').textContent = products.reduce((a,p)=>a+p.qty,0).toLocaleString('ar-EG');
   document.getElementById('stCount').textContent = todaySales.length.toLocaleString('ar-EG');
   let debts = 0;
-  sales.filter(s=>s.type==='debt').forEach(s=>{ debts += (s.total - s.paid); });
+  sales.filter(s=>s.type==='debt'||s.type==='down').forEach(s=>{ debts += (s.total - s.paid); });
   payments.forEach(p=>{ debts -= p.amount; });
   document.getElementById('stDebts').textContent = fmt(Math.max(0,debts));
   document.getElementById('shopNameTitle').textContent = activation.shopName;
@@ -594,16 +595,28 @@ function renderCart(){
   const total = cart.reduce((a,c)=>a+c.qty*c.price,0);
   document.getElementById('cartTotal').textContent = 'الإجمالي: '+fmt(total);
 }
-function onSaleTypeChange(){ document.getElementById('paidBox').classList.toggle('hidden', document.getElementById('saleType').value!=='debt'); }
+function onSaleTypeChange(){
+  const t = document.getElementById('saleType').value;
+  document.getElementById('paidBox').classList.toggle('hidden', t==='cash');
+  const l = document.getElementById('paidLabel');
+  if(l) l.textContent = (t==='down' ? 'المقدم المدفوع دلوقتي' : 'المدفوع دلوقتي');
+}
+function saleKind(s){
+  if(s && s.type==='down') return {cls:'down', label:'مقدم جهاز'};
+  if(s && s.type==='debt') return {cls:'debt', label:'آجل'};
+  return {cls:'cash', label:'نقدي'};
+}
 function saveSale(){
   if(!cart.length){ toast('الفاتورة فاضية', true); return; }
   const type = document.getElementById('saleType').value;
   const customer = document.getElementById('saleCustomer').value.trim();
-  if(type==='debt' && !customer){ toast('اكتب اسم العميل للبيع الآجل', true); return; }
+  const onCredit = (type==='debt' || type==='down');
+  if(onCredit && !customer){ toast(type==='down'?'اكتب اسم العميل لبيع المقدم':'اكتب اسم العميل للبيع الآجل', true); return; }
   const total = cart.reduce((a,c)=>a+c.qty*c.price,0);
   const profit = cart.reduce((a,c)=>a+c.qty*(c.price - (c.buy||0)),0);
   let paid = total;
-  if(type==='debt'){ paid = Math.min(total, parseFloat(document.getElementById('salePaid').value)||0); }
+  if(onCredit){ paid = Math.min(total, parseFloat(document.getElementById('salePaid').value)||0); }
+  if(type==='down' && paid<=0){ toast('اكتب المقدم المدفوع', true); return; }
   for(const c of cart){
     if(c.productId){
       const p = products.find(x=>x.id===c.productId);
@@ -612,14 +625,15 @@ function saveSale(){
   }
   cart.forEach(c=>{ if(c.productId){ const p=products.find(x=>x.id===c.productId); p.qty -= c.qty; } });
   const invNo = 'ف-' + String(settings.counter++).padStart(4,'0');
-  sales.push({id:'s'+Date.now(), invNo, ts:Date.now(), items:cart.slice(), total, profit, paid, customer, type, employee:(settings.employee||'')});
+  sales.push({id:'s'+Date.now()+Math.random().toString(36).slice(2,6), invNo, ts:Date.now(), items:cart.slice(), total, profit, paid, customer, type, employee:(settings.employee||'')});
   save('mss_products', products); save('mss_sales', sales); save('mss_settings', settings);
   const done = sales[sales.length-1];
   cart = [];
   document.getElementById('saleCustomer').value=''; document.getElementById('salePaid').value='';
   document.getElementById('saleType').value='cash'; onSaleTypeChange();
   renderSell();
-  toast('اتحفظ البيع ✅ الفاتورة في تبويب الفواتير');
+  showReceipt(done.id);
+  toast('اتحفظ البيع ✅');
 }
 
 // ===== المخزون =====
@@ -723,22 +737,26 @@ function renderSales(){
   if(!sales.length){ box.innerHTML='<div class="empty">مفيش فواتير لسه.</div>'; return; }
   box.innerHTML = sales.slice().reverse().map(s=>{
     const d = new Date(s.ts);
-    return '<div class="list-item" onclick="showReceipt(\''+s.id+'\')" style="cursor:pointer;"><div class="info"><div class="name">'+s.invNo+(s.customer?' — '+esc(s.customer):'')+'</div><div class="sub">'+d.toLocaleDateString('ar-EG')+' '+d.toLocaleTimeString('ar-EG',{hour:'2-digit',minute:'2-digit'})+' · '+s.items.reduce((a,i)=>a+i.qty,0).toLocaleString('ar-EG')+' قطعة</div><span class="tag '+(s.type==='cash'?'cash':'debt')+'">'+(s.type==='cash'?'نقدي':'آجل — متبقي '+fmt(s.total-s.paid))+'</span></div><div class="amount">'+fmt(s.total)+'</div></div>';
+    const k = saleKind(s);
+    const rest = (k.cls!=='cash' && (s.total-s.paid)>0) ? ' — متبقي '+fmt(s.total-s.paid) : '';
+    return '<div class="list-item" onclick="showReceipt(\''+s.id+'\')" style="cursor:pointer;"><div class="info"><div class="name">'+s.invNo+(s.customer?' — '+esc(s.customer):'')+'</div><div class="sub">'+d.toLocaleDateString('ar-EG')+' '+d.toLocaleTimeString('ar-EG',{hour:'2-digit',minute:'2-digit'})+' · '+s.items.reduce((a,i)=>a+i.qty,0).toLocaleString('ar-EG')+' قطعة</div><span class="tag '+k.cls+'">'+k.label+rest+'</span></div><div style="font-weight:bold">'+fmt(s.total)+'</div></div>';
   }).join('');
 }
 function showReceipt(id){
   const s = sales.find(x=>x.id===id); if(!s) return;
   const d = new Date(s.ts);
   const shopName = activation ? activation.shopName : 'محل الموبايلات';
+  const k = saleKind(s);
   const html = '<div class="receipt" id="rcpt"><h3>'+esc(shopName)+'</h3><div class="center">فاتورة بيع</div><hr>'+
     '<div class="r-line"><span>رقم الفاتورة:</span><span>'+s.invNo+'</span></div>'+
+    '<div class="r-line"><span>نوع البيع:</span><span>'+k.label+'</span></div>'+
     (s.employee?'<div class="r-line"><span>الموظف:</span><span>'+esc(s.employee)+'</span></div>':'')+
     '<div class="r-line"><span>التاريخ:</span><span>'+d.toLocaleDateString('ar-EG')+' '+d.toLocaleTimeString('ar-EG',{hour:'2-digit',minute:'2-digit'})+'</span></div>'+
     (s.customer?'<div class="r-line"><span>العميل:</span><span>'+esc(s.customer)+'</span></div>':'')+
     '<hr>'+
     s.items.map(i=>'<div class="r-line"><span>'+esc(i.name)+' × '+i.qty.toLocaleString('ar-EG')+'</span><span>'+fmt(i.qty*i.price)+'</span></div>').join('')+
     '<hr><div class="r-line total"><span>الإجمالي:</span><span>'+fmt(s.total)+'</span></div>'+
-    (s.type==='debt'?'<div class="r-line"><span>المدفوع:</span><span>'+fmt(s.paid)+'</span></div><div class="r-line"><span>المتبقي:</span><span>'+fmt(s.total-s.paid)+'</span></div>':'')+
+    ((k.cls==='debt'||k.cls==='down')?'<div class="r-line"><span>'+(k.cls==='down'?'المقدم المدفوع:':'المدفوع:')+'</span><span>'+fmt(s.paid)+'</span></div><div class="r-line"><span>المتبقي:</span><span>'+fmt(s.total-s.paid)+'</span></div>':'')+
     '<hr><div class="center">شكراً لتعاملكم معنا 🙏</div></div>';
   document.getElementById('modalRoot').innerHTML = '<div class="modal-bg" onclick="if(event.target===this)closeModal()"><div class="modal">'+html+
     '<div class="row" style="margin-top:12px;"><button class="btn-blue" style="flex:1;" onclick="printReceipt()">🖨️ طباعة</button><button class="btn-red" style="flex:1;" onclick="closeModal()">قفل</button></div></div></div>';
@@ -823,8 +841,8 @@ function closeData(){
   const list=sales.filter(x=>dateOf(x.ts)===day);
   const total=list.reduce((a,x)=>a+x.total,0);
   const profit=list.reduce((a,x)=>a+x.profit,0);
-  const cash=list.filter(x=>x.type!=='debt').reduce((a,x)=>a+x.total,0);
-  const debtSales=list.filter(x=>x.type==='debt');
+  const cash=list.filter(x=>x.type==='cash').reduce((a,x)=>a+x.total,0);
+  const debtSales=list.filter(x=>x.type==='debt'||x.type==='down');
   const debtTotal=debtSales.reduce((a,x)=>a+x.total,0);
   const debtPaid=debtSales.reduce((a,x)=>a+x.paid,0);
   const collected=(payments||[]).filter(p=>dateOf(p.ts)===day).reduce((a,p)=>a+p.amount,0);
@@ -842,7 +860,7 @@ function renderClose(init){
     '<div class="stat red"><div class="label">آجل (مش مدفوع)</div><div class="value">'+fmt(c.debtTotal-c.debtPaid)+'</div></div></div>'+
     '<div style="font-size:13px;margin:6px 0">💵 كاش مبيعات: <b>'+fmt(c.cash)+'</b> · مقدم آجل: <b>'+fmt(c.debtPaid)+'</b> · سداد ديون: <b>'+fmt(c.collected)+'</b><br>المفروض في الدرج: <b>'+fmt(c.drawer)+'</b></div>';
   document.getElementById('closeInvoices').innerHTML=c.list.length?c.list.slice().reverse().map(s=>{const d=new Date(s.ts);
-    return '<div class="list-item" onclick="showReceipt(\''+s.id+'\')" style="cursor:pointer;"><div class="info"><div class="name">'+s.invNo+(s.customer?' — '+esc(s.customer):'')+'</div><div class="sub">'+d.toLocaleTimeString('ar-EG',{hour:'2-digit',minute:'2-digit'})+(s.employee?' · الموظف: '+esc(s.employee):'')+(s.type==='debt'?' · آجل':' · كاش')+'</div></div><div style="font-weight:bold">'+fmt(s.total)+'</div></div>';}).join(''):'<div class="empty">مفيش فواتير في اليوم ده.</div>';
+    return '<div class="list-item" onclick="showReceipt(\''+s.id+'\')" style="cursor:pointer;"><div class="info"><div class="name">'+s.invNo+(s.customer?' — '+esc(s.customer):'')+'</div><div class="sub">'+d.toLocaleTimeString('ar-EG',{hour:'2-digit',minute:'2-digit'})+(s.employee?' · الموظف: '+esc(s.employee):'')+(' · '+saleKind(s).label)+'</div></div><div style="font-weight:bold">'+fmt(s.total)+'</div></div>';}).join(''):'<div class="empty">مفيش فواتير في اليوم ده.</div>';
   const cl=load('mss_closings',[]);
   document.getElementById('closeHistory').innerHTML=cl.length?cl.slice().reverse().map(x=>'<div class="list-item"><div class="info"><div class="name">'+esc(x.day)+' — '+esc(x.employee||'بدون اسم')+'</div><div class="sub">'+x.count.toLocaleString('ar-EG')+' فاتورة'+(x.actual!==null?' · الدرج الفعلي '+fmt(x.actual)+' · فرق '+fmt(x.actual-x.drawer):'')+'</div></div><div style="font-weight:bold">'+fmt(x.total)+'</div></div>').join(''):'<div class="empty">لسه مفيش تقفيلات.</div>';
   renderCloseDiff();
@@ -858,7 +876,7 @@ function closeReportHtml(c,emp,actual){
   return '<div class="receipt"><h3>'+esc(shop)+'</h3><div class="center">تقفيل يوم '+esc(c.day)+'</div><hr>'+
   '<div class="r-line"><span>الموظف:</span><span>'+esc(emp||'—')+'</span></div>'+
   '<div class="r-line"><span>عدد الفواتير:</span><span>'+c.list.length.toLocaleString('ar-EG')+'</span></div><hr>'+
-  c.list.map(s=>'<div class="r-line"><span>'+s.invNo+(s.customer?' '+esc(s.customer):'')+(s.type==='debt'?' (آجل)':'')+'</span><span>'+fmt(s.total)+'</span></div>').join('')+
+  c.list.map(s=>'<div class="r-line"><span>'+s.invNo+(s.customer?' '+esc(s.customer):'')+((s.type==='debt'||s.type==='down')?' ('+saleKind(s).label+')':'')+'</span><span>'+fmt(s.total)+'</span></div>').join('')+
   '<hr><div class="r-line total"><span>إجمالي المبيعات:</span><span>'+fmt(c.total)+'</span></div>'+
   '<div class="r-line"><span>كاش:</span><span>'+fmt(c.cash)+'</span></div>'+
   '<div class="r-line"><span>مقدم آجل:</span><span>'+fmt(c.debtPaid)+'</span></div>'+
@@ -891,17 +909,35 @@ function closeModal(){ document.getElementById('modalRoot').innerHTML=''; }
 function renderDebts(){
   const box = document.getElementById('debtsList');
   const byCust = {};
-  sales.filter(s=>s.type==='debt').forEach(s=>{
-    if(!byCust[s.customer]) byCust[s.customer] = {owed:0};
-    byCust[s.customer].owed += (s.total - s.paid);
+  const addCust = n => { if(!byCust[n]) byCust[n] = {owed:0, paid:0, total:0, count:0, kinds:{}}; return byCust[n]; };
+  const credit = sales.filter(s=>s.type==='debt'||s.type==='down');
+  credit.forEach(s=>{
+    const b = addCust(s.customer);
+    b.owed += (s.total - s.paid); b.paid += s.paid; b.total += s.total; b.count++;
+    b.kinds[saleKind(s).cls] = 1;
   });
-  payments.forEach(p=>{
-    if(!byCust[p.customer]) byCust[p.customer] = {owed:0};
-    byCust[p.customer].owed -= p.amount;
-  });
+  payments.forEach(p=>{ addCust(p.customer).owed -= p.amount; });
   const names = Object.keys(byCust).filter(n=>byCust[n].owed>0);
   if(!names.length){ box.innerHTML='<div class="empty">مفيش مديونيات 🎉</div>'; return; }
-  box.innerHTML = names.map(n=>'<div class="list-item"><div class="info"><div class="name">'+esc(n)+'</div><div class="sub">عليه '+fmt(byCust[n].owed)+'</div></div><button class="btn-green btn-sm" onclick="payDebt(\''+esc(n).replace(/'/g,"\\'")+'\')">💰 تسديد</button></div>').join('');
+  const rows = names.map(n=>{
+    const b = byCust[n];
+    const tags = ['debt','down'].filter(c=>b.kinds[c]).map(c=>{
+      const label = c==='down'?'مقدم جهاز':'آجل';
+      return '<span class="tag '+c+'" style="margin-inline-end:4px;">'+label+'</span>';
+    }).join('');
+    const sub = 'عليه '+fmt(b.owed)+(b.paid>0?' · دفع مقدم '+fmt(b.paid)+' من '+fmt(b.total):'')+' · '+b.count.toLocaleString('ar-EG')+' فاتورة';
+    return '<div class="list-item"><div class="info"><div class="name">'+esc(n)+'</div><div class="sub">'+sub+'</div>'+tags+'</div><button class="btn-green btn-sm" onclick="payDebt(\''+esc(n).replace(/'/g,"\\'")+'\')">💰 تسديد</button></div>';
+  }).join('');
+  const details = credit.filter(s=>(s.total-s.paid)>0).slice().reverse().map(s=>{
+    const k = saleKind(s), d = new Date(s.ts);
+    return '<div class="list-item" onclick="showReceipt(\''+s.id+'\')" style="cursor:pointer;"><div class="info"><div class="name">'+s.invNo+(s.customer?' — '+esc(s.customer):'')+'</div><div class="sub">'+d.toLocaleDateString('ar-EG')+' · الإجمالي '+fmt(s.total)+' · المدفوع '+fmt(s.paid)+'</div><span class="tag '+k.cls+'">'+k.label+'</span></div><div style="font-weight:bold; color:#fca5a5;">'+fmt(s.total-s.paid)+'</div></div>';
+  }).join('');
+  box.innerHTML = '<div class="cards" style="margin-bottom:12px;">'+
+    '<div class="stat red"><div class="label">إجمالي اللي عليه</div><div class="value">'+fmt(names.reduce((a,n)=>a+byCust[n].owed,0))+'</div></div>'+
+    '<div class="stat gold"><div class="label">عدد العملاء</div><div class="value">'+names.length.toLocaleString('ar-EG')+'</div></div></div>'+
+    rows+
+    '<h3 class="section-title">🧾 فواتير آجل / مقدم جهاز</h3>'+
+    (details || '<div class="empty">مفيش فواتير آجل</div>');
 }
 function payDebt(name){
   const v = prompt('المبلغ اللي هيسدده "'+name+'":');
