@@ -396,6 +396,7 @@ function postServer(payload){
 // ===== حماية الوقت (ساعة موثّقة من السيرفر + كشف تغيير تاريخ الموبايل) =====
 const CLK_KEY='mss_clock', CLK_TOL=300000, CLK_BACK_TOL=60000, CLK_FRESH=600000, CLK_EVERY=300000;
 let clk=(function(){ try{ return JSON.parse(localStorage.getItem(CLK_KEY))||{}; }catch(e){ return {}; } })();
+if(clk.ver!==29){ clk.ver=29; clk.driftBad=false; clk.drift=0; delete clk.anchor; delete clk.lastGoodServer; delete clk.offset; delete clk.lastCheck; try{ localStorage.setItem(CLK_KEY, JSON.stringify(clk)); }catch(e){} }   // v29: امسح أي وقت غلط اتسجل بنسخة v28
 let clkGoodPerf=null;
 let clkBusy=false, clkBackBad=false;
 function clkSave(){ try{ localStorage.setItem(CLK_KEY, JSON.stringify(clk)); }catch(e){} }
@@ -427,7 +428,7 @@ function lastEntryTs(){
 }
 function clkLocalCheck(){
   const d=Date.now();
-  clkBackBad = (d < (clk.lastSeen||0)-CLK_BACK_TOL) || (d < lastEntryTs()-CLK_TOL);
+  clkBackBad = (d < (clk.lastSeen||0)-CLK_BACK_TOL) || (d < lastEntryTs()-900000);
   const cap=(clkPerf0!==null)?Math.round(appNow()):d;   // لو الموبايل متقدّم عن ساعة التطبيق مانسمّمش last-seen
   const nv=Math.min(d,cap);
   if(!clkBackBad && !clk.driftBad && nv>(clk.lastSeen||0)){ clk.lastSeen=nv; clkSave(); }
@@ -482,33 +483,61 @@ function clkRecheck(){
     else { toast('الوقت مظبوط ✅'); if(!expiryCheck()) { try{ showTab('home'); }catch(e){} } }
   });
 }
-function clkFetchServerTime(){
-  const t0=Date.now(), p0=performance.now();
-  return fetch('./sw.js?_tp='+t0+Math.random().toString(36).slice(2,6), {method:'HEAD', cache:'no-store'})
+// مصادر الوقت المستقلة. كل مصدر بيرجع وقت السيرفر التقريبي (ms) أو يفشل.
+// ملحوظة: GitHub/Fastly بيكتب هيدر Date بالوقت الحالي حتى لو الرد من الكاش، وبيحط Age لوحده. (v28 كان بيجمع Age على Date فبيطلع وقت أكبر بحد أقصى ١٠ دقايق = القفل الغلط)
+const CLK_AGREE=15000;   // مصدرين متفقين لو الفرق بينهم أقل من ١٥ ثانية
+function clkTimeout(ms){ const c=(typeof AbortController!=='undefined')?new AbortController():null; if(c) setTimeout(()=>c.abort(),ms); return c?c.signal:undefined; }
+function clkSrcGithub(){
+  const p0=performance.now();
+  return fetch('./sw.js?_tp='+Date.now()+Math.random().toString(36).slice(2,6), {method:'HEAD', cache:'no-store', signal:clkTimeout(7000)})
     .then(r=>{
-      const dh=r.headers.get('date'); if(!dh) throw new Error('nodate');
+      const dh=r.headers.get('date'); if(!dh) throw 0;
       const age=parseInt(r.headers.get('age')||'0',10)||0;
-      const ms=Date.parse(dh); if(isNaN(ms)) throw new Error('baddate');
-      return ms + age*1000 + (performance.now()-p0)/2;
-    })
-    .catch(()=>{
-      const p1=performance.now();
-      return fetch('https://worldtimeapi.org/api/timezone/Etc/UTC?_='+Date.now(), {cache:'no-store'}).then(r=>r.json())
-        .then(j=>{ if(!j||!j.unixtime) throw new Error('bad'); return j.unixtime*1000 + (performance.now()-p1)/2; });
+      if(age>60) throw 0;                       // رد قديم من الكاش: نتجاهله
+      const ms=Date.parse(dh); if(isNaN(ms)) throw 0;
+      return ms + (performance.now()-p0)/2;
     });
+}
+function clkSrcScript(){
+  if(LICENSE_URL.indexOf('PASTE')===0) return Promise.reject(0);
+  const p0=performance.now();
+  return fetch(LICENSE_URL+'?action=time&_='+Date.now(), {cache:'no-store', signal:clkTimeout(9000)}).then(r=>r.json())
+    .then(j=>{ if(!j||!j.ok||!(j.now>0)) throw 0; return j.now + (performance.now()-p0)/2; });
+}
+function clkSrcTimeApi(){
+  const p0=performance.now();
+  return fetch('https://timeapi.io/api/Time/current/zone?timeZone=UTC&_='+Date.now(), {cache:'no-store', signal:clkTimeout(7000)}).then(r=>r.json())
+    .then(j=>{ const ms=Date.parse(String(j.dateTime||'').slice(0,23)+'Z'); if(isNaN(ms)) throw 0; return ms + (performance.now()-p0)/2; });
+}
+// يرجع {ms, n, total, kind}: kind = 'confirmed' (٢ مصدر أو أكتر متفقين) | 'single' (مصدر واحد بس رد) | 'conflict' (مصادر مختلفة ومفيش اتفاق) | 'none'
+function clkConsensus(vals){
+  const total=vals.length;
+  if(!total) return {kind:'none',n:0,total:0};
+  if(total===1) return {kind:'single',ms:vals[0],n:1,total:1};
+  let best=[];
+  vals.forEach(v=>{ const g=vals.filter(w=>Math.abs(w-v)<=CLK_AGREE); if(g.length>best.length) best=g; });
+  if(best.length>=2){ const m=best.slice().sort((x,y)=>x-y); return {kind:'confirmed',ms:m[Math.floor(m.length/2)],n:best.length,total}; }
+  return {kind:'conflict',n:1,total};
+}
+function clkFetchServerTime(){
+  const wrap=f=>f().then(v=>v,()=>null);
+  return Promise.all([wrap(clkSrcGithub),wrap(clkSrcScript),wrap(clkSrcTimeApi)]).then(r=>clkConsensus(r.filter(v=>typeof v==='number' && isFinite(v))));
 }
 let clkPending=null, clkGen=0;
 function clkSync(force){
   if(clkPending && !force) return clkPending;
   const myGen=++clkGen;
-  clkPending = clkFetchServerTime().then(server=>{
+  clkPending = clkFetchServerTime().then(res=>{
     if(myGen!==clkGen) return;
-    const dev=Date.now(), drift=server-dev;
-    clkSetAnchor(server);
+    if(res.kind==='none' || res.kind==='conflict') return;      // مفيش مصدر موثوق: ماقفلش ومانغيّرش حاجة
+    const server=res.ms, dev=Date.now(), drift=server-dev;
     if(Math.abs(drift)>CLK_TOL){
+      if(res.kind!=='confirmed') return;                         // مصدر واحد بيقول فرق كبير: مش كفاية للقفل
+      clkSetAnchor(server);
       clk.driftBad=true; clk.drift=drift; clk.lastCheck=server; clkSave();
       return;
     }
+    clkSetAnchor(server);
     const lo=(clk.lastGoodServer||0)-CLK_TOL, hi=server+CLK_TOL;
     let changed=false;
     const fix=a=>(a||[]).forEach(x=>{ if(x && x.u){ delete x.u; if(!(x.ts>=lo && x.ts<=hi)) x.s=1; changed=true; } });
