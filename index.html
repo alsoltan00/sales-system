@@ -470,6 +470,7 @@ function showClockBlock(reason){
   document.getElementById('modalRoot').innerHTML='<div class="modal-bg"><div class="modal"><h3 style="font-size:16px;margin-bottom:8px;color:var(--red);">⛔ مينفعش تسجّل دلوقتي</h3><div style="font-size:14px;line-height:1.7;">'+msg+'</div><div class="row" style="margin-top:12px;"><button class="btn-gold" style="flex:1;" onclick="clkRecheck()">🔄 إعادة الفحص</button><button class="btn-red" style="flex:1;" onclick="closeModal()">قفل</button></div></div></div>';
 }
 function clockGuard(){
+  if(lockedReason){ showGate(lockedReason); return false; }
   if(expiryCheck()) return false;
   const r=clockBlocked();
   if(r){ showClockBlock(r); clkSync(true); return false; }
@@ -501,7 +502,7 @@ function clkSrcGithub(){
 function clkSrcScript(){
   if(LICENSE_URL.indexOf('PASTE')===0) return Promise.reject(0);
   const p0=performance.now();
-  return fetch(LICENSE_URL+'?action=time&_='+Date.now(), {cache:'no-store', signal:clkTimeout(9000)}).then(r=>r.json())
+  return fetch(LICENSE_URL+'?action=time&device='+encodeURIComponent(deviceId())+'&_='+Date.now(), {cache:'no-store', signal:clkTimeout(9000)}).then(r=>r.json())
     .then(j=>{ if(!j||!j.ok||!(j.now>0)) throw 0; return j.now + (performance.now()-p0)/2; });
 }
 function clkSrcTimeApi(){
@@ -630,10 +631,28 @@ function boot(){
   enterApp();
   verifyNow(false);
 }
-function startRecheck(){ if(recheckTimer) clearInterval(recheckTimer); recheckTimer=setInterval(()=>verifyNow(false), RECHECK_MS); }
+// فحص الاشتراك: مع الفتح، مع رجوع التطبيق للمقدمة، ومع النت، وكل شوية والتطبيق مفتوح.
+// لو الكود بقى على جهاز تاني السيرفر بيرد other_device فالتطبيق بيتقفل علطول.
+const LIC_POLL_MS = 3*60*1000;      // كل ٣ دقايق والتطبيق في المقدمة
+let licLastCheck = 0, licHooked = false, licBusy = false;
+function licCheckSoon(){
+  if(licBusy || !activation) return;
+  if(Date.now() - licLastCheck < 45000) return;   // مايزحمش السيرفر لو رجع للتطبيق كذا مرة
+  verifyNow(false);
+}
+function startRecheck(){
+  if(recheckTimer) clearInterval(recheckTimer);
+  recheckTimer = setInterval(()=>{ if(!document.hidden) verifyNow(false); }, LIC_POLL_MS);
+  if(licHooked) return; licHooked = true;
+  document.addEventListener('visibilitychange',()=>{ if(!document.hidden) licCheckSoon(); });
+  window.addEventListener('focus', licCheckSoon);
+  window.addEventListener('online', licCheckSoon);
+}
 function verifyNow(blocking){
   if(!activation) return Promise.resolve();
+  licLastCheck = Date.now(); licBusy = true;
   return askServer(activation.code).then(r=>{
+    licBusy = false;
     if(r.ok){
       activation.expiry=r.expiry; activation.lastOk=nowMs(); if(r.shop && !activation.shopName) activation.shopName=r.shop;
       save(ACT_KEY, activation);
@@ -641,9 +660,10 @@ function verifyNow(blocking){
       else if(document.getElementById('licStatus')) document.getElementById('licStatus').innerHTML = licText()+clkLine();
       return;
     }
-    if(r.error==='network' || r.error==='config'){ return; } // السيرفر مش متاح: كمّل في فترة السماح
-    // السيرفر رفض (موقوف / منتهي / كود مستخدم على جهاز تاني)
+    if(r.error==='network' || r.error==='config' || r.error==='busy'){ return; } // السيرفر مش متاح: كمّل في فترة السماح
+    // السيرفر رفض (موقوف / منتهي / كود اتنقل لجهاز تاني / عدّى حد النقلات)
     lockedReason = r.error;
+    closeModal();
     showGate(r.error);
   });
 }
@@ -657,6 +677,7 @@ function showGate(reason){
     expired: '⏰ اشتراك المحل خلص'+(activation?' في <b>'+fmtExpiry(activation.expiry)+'</b>':'')+'.<br>جدد الاشتراك مع البائع وهيديك كود جديد. بياناتك محفوظة ومش هتضيع.',
     revoked: '⛔ الكود ده اتوقف. تواصل مع البائع. بياناتك محفوظة ومش هتضيع.',
     other_device: '📵 الكود ده شغال على موبايل تاني. تواصل مع البائع لو غيرت الموبايل.',
+    transfer_limit: '🔁 الكود ده اتنقل لأجهزة كتير (الحد المسموح). البائع لازم يفتحهولك تاني من عنده.',
     offline: '📶 التطبيق محتاج يتصل بالنت مرة عشان يتأكد من الاشتراك. وصّل النت وهيفتح لوحده.'
   };
   document.getElementById('gateMsg').innerHTML = reason&&msgs[reason] ? box(msgs[reason]) : '';
@@ -689,7 +710,7 @@ function doActivate(){
       });
       return;
     }
-    const m = {network:'مفيش نت أو السيرفر مش بيرد. جرب تاني بعد شوية', config:'التطبيق لسه مش متوصل بالسيرفر', invalid:'كود التفعيل مش صحيح', expired:'الكود ده منتهي الصلاحية', revoked:'الكود ده موقوف', other_device:'الكود ده مستخدم على موبايل تاني'};
+    const m = {network:'مفيش نت أو السيرفر مش بيرد. جرب تاني بعد شوية', config:'التطبيق لسه مش متوصل بالسيرفر', invalid:'كود التفعيل مش صحيح', expired:'الكود ده منتهي الصلاحية', revoked:'الكود ده موقوف', other_device:'الكود ده مستخدم على موبايل تاني', transfer_limit:'الكود ده اتنقل لأجهزة كتير. كلم البائع', busy:'السيرفر مشغول، جرب تاني بعد شوية'};
     const txt=m[r.error]||'حصلت مشكلة، جرب تاني'; toast(txt, true);
     document.getElementById('gateMsg').innerHTML='<div style="background:#7f1d1d; color:#fca5a5; padding:10px 12px; border-radius:10px; font-size:13px; margin-bottom:8px;">❌ '+txt+'</div>';
   });
@@ -735,7 +756,7 @@ function renderHome(){
   const tk = todayKey();
   const todaySales = sales.filter(s=>dateOf(s.ts)===tk);
   document.getElementById('stToday').textContent = fmt(todaySales.reduce((a,s)=>a+s.total,0));
-  document.getElementById('stStock').textContent = products.reduce((a,p)=>a+p.qty,0).toLocaleString('ar-EG');
+  document.getElementById('stStock').textContent = products.reduce((a,p)=>a+(+p.qty||0),0).toLocaleString('ar-EG');
   document.getElementById('stCount').textContent = todaySales.length.toLocaleString('ar-EG');
   let debts = 0;
   sales.filter(s=>s.type==='debt'||s.type==='down').forEach(s=>{ debts += (s.total - s.paid); });
@@ -819,7 +840,11 @@ function saveSale(){
   const total = cart.reduce((a,c)=>a+c.qty*c.price,0);
   const profit = cart.reduce((a,c)=>a+c.qty*(c.price - (c.buy||0)),0);
   let paid = total;
-  if(onCredit){ paid = Math.min(total, parseFloat(document.getElementById('salePaid').value)||0); }
+  if(onCredit){
+    paid = parseFloat(document.getElementById('salePaid').value)||0;
+    if(paid<0){ toast('المبلغ المدفوع مش ممكن يكون بالسالب', true); return; }
+    paid = Math.min(total, paid);
+  }
   if(type==='down' && paid<=0){ toast('اكتب المقدم المدفوع', true); return; }
   for(const c of cart){
     if(c.productId){
@@ -902,6 +927,8 @@ function addProduct(){
   const imei = document.getElementById('pImei').value.trim();
   if(!name || sell<=0){ toast('اكتب اسم المنتج وسعر البيع', true); return; }
   const barcode=document.getElementById('pBarcode').value.trim();
+  if(imei && products.some(p=>p.imei && p.imei===imei)){ toast('الـ IMEI ده متسجل بالفعل لمنتج تاني', true); return; }
+  if(barcode && products.some(p=>p.barcode && p.barcode===barcode)){ toast('الباركود ده متسجل بالفعل لمنتج تاني', true); return; }
   const serial=nextSerial();
   const details=readDetails('d');
   const np={id:'p'+Date.now(), serial, name, imei, barcode, buy, sell, qty}; if(details) np.details=details; products.push(np);
@@ -1128,6 +1155,7 @@ function renderDebts(){
   });
   payments.forEach(p=>{ addCust(p.customer).owed -= p.amount; });
   const names = Object.keys(byCust).filter(n=>byCust[n].owed>0);
+  debtNames = names;
   if(!names.length){ box.innerHTML='<div class="empty">مفيش مديونيات 🎉</div>'; return; }
   const rows = names.map(n=>{
     const b = byCust[n];
@@ -1136,7 +1164,7 @@ function renderDebts(){
       return '<span class="tag '+c+'" style="margin-inline-end:4px;">'+label+'</span>';
     }).join('');
     const sub = 'عليه '+fmt(b.owed)+(b.paid>0?' · دفع مقدم '+fmt(b.paid)+' من '+fmt(b.total):'')+' · '+b.count.toLocaleString('ar-EG')+' فاتورة';
-    return '<div class="list-item"><div class="info"><div class="name">'+esc(n)+'</div><div class="sub">'+sub+'</div>'+tags+'</div><button class="btn-green btn-sm" onclick="payDebt(\''+esc(n).replace(/'/g,"\\'")+'\')">💰 تسديد</button></div>';
+    return '<div class="list-item"><div class="info"><div class="name">'+esc(n)+'</div><div class="sub">'+sub+'</div>'+tags+'</div><button class="btn-green btn-sm" onclick="payDebtAt('+names.indexOf(n)+')">💰 تسديد</button></div>';
   }).join('');
   const details = credit.filter(s=>(s.total-s.paid)>0).slice().reverse().map(s=>{
     const k = saleKind(s), d = new Date(s.ts);
@@ -1240,7 +1268,8 @@ function dlgDone(ok){
   dlgCb=null; closeModal();
   if(cb) cb(ok,v);
 }
-let payName=null, payOwed=0;
+let payName=null, payOwed=0, debtNames=[];
+function payDebtAt(i){ const n=debtNames[i]; if(n) payDebt(n); }
 function payDebt(name){
   if(!clockGuard()) return;
   payName=name;
@@ -1294,9 +1323,11 @@ const CRYPT_KEY = 'mss_crypt';
 let crypt = load(CRYPT_KEY, null);
 function b64e(buf){ let b=''; const u=new Uint8Array(buf); for(let i=0;i<u.length;i+=8192) b+=String.fromCharCode.apply(null,u.subarray(i,i+8192)); return btoa(b); }
 function b64d(str){ const b=atob(str); const u=new Uint8Array(b.length); for(let i=0;i<b.length;i++) u[i]=b.charCodeAt(i); return u.buffer; }
-function pbkdf(pw, saltB64){
+const PBKDF_OLD = 150000, PBKDF_NEW = 600000;   // النسخ القديمة اتشفرت بـ 150 ألف دورة، والجديدة بـ 600 ألف
+function pbkdf(pw, saltB64, iter){
+  const rounds = (+iter>0) ? +iter : PBKDF_OLD;
   return crypto.subtle.importKey('raw', new TextEncoder().encode(pw), 'PBKDF2', false, ['deriveKey'])
-    .then(km=>crypto.subtle.deriveKey({name:'PBKDF2', salt:new Uint8Array(b64d(saltB64)), iterations:150000, hash:'SHA-256'}, km, {name:'AES-GCM', length:256}, false, ['encrypt','decrypt']));
+    .then(km=>crypto.subtle.deriveKey({name:'PBKDF2', salt:new Uint8Array(b64d(saltB64)), iterations:rounds, hash:'SHA-256'}, km, {name:'AES-GCM', length:256}, false, ['encrypt','decrypt']));
 }
 function wrapKey(dataKey, kek){
   const iv = crypto.getRandomValues(new Uint8Array(12));
@@ -1325,7 +1356,7 @@ function cloudPushNow(){
     const iv = crypto.getRandomValues(new Uint8Array(12));
     return crypto.subtle.encrypt({name:'AES-GCM', iv}, dk, new TextEncoder().encode(JSON.stringify(backupPayload())))
       .then(ct=>{
-        const payload = {__enc:1, saltPw:crypt.saltPw, wrapPw:crypt.wrapPw, saltRec:crypt.saltRec, wrapRec:crypt.wrapRec, iv:b64e(iv), ct:b64e(ct)};
+        const payload = {__enc:1, iter:(crypt.iter||PBKDF_OLD), saltPw:crypt.saltPw, wrapPw:crypt.wrapPw, saltRec:crypt.saltRec, wrapRec:crypt.wrapRec, iv:b64e(iv), ct:b64e(ct)};
         return postServer({action:'save', code:activation.code, device:deviceId(), data:payload});
       });
   }).then(r=>{
@@ -1346,7 +1377,7 @@ function cryptOpen(){ if(crypt){ toast('النسخ السحابي شغال ✅ �
 function cryptSetupModal(isFirst){
   const html = '<div class="modal-bg"><div class="modal"><h3 style="font-size:15px;margin-bottom:6px;">☁️ تفعيل النسخ السحابي المشفّر</h3>'
     + '<div style="font-size:12px;color:var(--muted);margin-bottom:8px; line-height:1.8;">بياناتك بتتشفّر على موبايلك قبل الرفع. محدش يقدر يقراها غير بالباسورد ده، ولا صاحب السيرفر نفسه. لو نسيته، مفتاح الاسترجاع (هيظهر مرة واحدة) هو البديل الوحيد.</div>'
-    + '<label>باسورد النسخة السحابية (٦ حروف أو أرقام على الأقل)</label><input id="cryptPw1" type="password" inputmode="text" style="direction:ltr; text-align:left;">'
+    + '<label>باسورد النسخة السحابية (١٠ حروف أو أرقام على الأقل)</label><input id="cryptPw1" type="password" inputmode="text" style="direction:ltr; text-align:left;">'
     + '<label>تأكيد الباسورد</label><input id="cryptPw2" type="password" inputmode="text" style="direction:ltr; text-align:left;">'
     + '<div id="cryptErr" style="color:#fca5a5; font-size:12px; min-height:16px;"></div>'
     + '<div class="row" style="margin-top:8px;"><button class="btn-gold btn-sm" style="flex:1;" onclick="cryptDoSetup()">تفعيل</button>'
@@ -1356,7 +1387,7 @@ function cryptSetupModal(isFirst){
 function cryptDoSetup(){
   const p1 = document.getElementById('cryptPw1').value, p2 = document.getElementById('cryptPw2').value;
   const err = m=>{ document.getElementById('cryptErr').textContent = m; };
-  if(p1.length < 6){ err('الباسورد لازم ٦ حروف أو أرقام على الأقل'); return; }
+  if(p1.length < 10){ err('الباسورد لازم ١٠ حروف أو أرقام على الأقل'); return; }
   if(p1 !== p2){ err('الباسوردين مش متطابقين'); return; }
   err('⏳ ثانية واحدة...');
   const saltPw = b64e(crypto.getRandomValues(new Uint8Array(16)));
@@ -1365,9 +1396,9 @@ function cryptDoSetup(){
   let dkRaw;
   crypto.subtle.generateKey({name:'AES-GCM', length:256}, true, ['encrypt','decrypt'])
     .then(dk=>crypto.subtle.exportKey('raw', dk).then(raw=>{ dkRaw = b64e(raw); return dk; }))
-    .then(dk=>Promise.all([pbkdf(p1, saltPw), pbkdf(recKey, saltRec)]).then(keks=>Promise.all([wrapKey(dk, keks[0]), wrapKey(dk, keks[1])])))
+    .then(dk=>Promise.all([pbkdf(p1, saltPw, PBKDF_NEW), pbkdf(recKey, saltRec, PBKDF_NEW)]).then(keks=>Promise.all([wrapKey(dk, keks[0]), wrapKey(dk, keks[1])])))
     .then(w=>{
-      crypt = {saltPw, wrapPw:w[0], saltRec, wrapRec:w[1], key:dkRaw};
+      crypt = {iter:PBKDF_NEW, saltPw, wrapPw:w[0], saltRec, wrapRec:w[1], key:dkRaw};
       save(CRYPT_KEY, crypt);
       cryptShowRecovery(recKey);
     }).catch(()=>err('حصلت مشكلة، جرب تاني'));
@@ -1409,14 +1440,14 @@ function cryptDoUnlock(){
   if(!secret){ err('اكتب الباسورد أو مفتاح الاسترجاع'); return; }
   err('⏳ بنفك التشفير...');
   const isRec = secret.indexOf('-') >= 0;
-  pbkdf(secret, isRec ? p.saltRec : p.saltPw)
+  pbkdf(secret, isRec ? p.saltRec : p.saltPw, p.iter)
     .then(kek=>unwrapKey(isRec ? p.wrapRec : p.wrapPw, kek))
     .then(dk=>crypto.subtle.decrypt({name:'AES-GCM', iv:new Uint8Array(b64d(p.iv))}, dk, b64d(p.ct))
       .then(pt=>crypto.subtle.exportKey('raw', dk).then(raw=>({data:JSON.parse(new TextDecoder().decode(pt)), keyRaw:b64e(raw)}))))
     .then(r=>{
       if(!r.data.products || !r.data.sales) throw 0;
       applyBackup(r.data);
-      crypt = {saltPw:p.saltPw, wrapPw:p.wrapPw, saltRec:p.saltRec, wrapRec:p.wrapRec, key:r.keyRaw};
+      crypt = {iter:(p.iter||PBKDF_OLD), saltPw:p.saltPw, wrapPw:p.wrapPw, saltRec:p.saltRec, wrapRec:p.wrapRec, key:r.keyRaw};
       save(CRYPT_KEY, crypt);
       closeModal();
       renderHome(); updateCloudStatus();
