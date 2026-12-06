@@ -138,8 +138,6 @@
   <div class="sp-title">سيستم المبيعات</div>
   <div class="sp-sub">لإدارة محلات الموبايلات — مبيعات، مخزون، فواتير وديون</div>
 </div>
-  <div class="sp-sub">لإدارة محلات الموبايلات — مبيعات، مخزون، فواتير وديون</div>
-</div>
 
 <!-- ===== شاشة التفعيل ===== -->
 <div id="gateScreen" class="hidden">
@@ -358,9 +356,9 @@ return {svg:svg,encode:encode};
 // ===== التفعيل (بيتحقق من السيرفر) =====
 // رابط السيرفر (Google Apps Script). بيتحط هنا مرة واحدة قبل النشر.
 const LICENSE_URL = 'https://script.google.com/macros/s/AKfycbzA67NCipZasQQi8370tY9DdtqJQFoPxy0iD_yI8VWBwDiucHasKtox0l8_btJSffJ-MA/exec';
-const GRACE_DAYS = 7;            // أقصى مدة شغل من غير نت بعد آخر تحقق ناجح
+const GRACE_DAYS = 30;           // أقصى مدة شغل من غير نت بعد آخر تحقق ناجح
 const RECHECK_MS = 6*3600*1000;  // إعادة التحقق كل ٦ ساعات والتطبيق مفتوح وفيه نت
-function todayCompact(){ const d=new Date(); return d.getFullYear()+String(d.getMonth()+1).padStart(2,'0')+String(d.getDate()).padStart(2,'0'); }
+function todayCompact(ms){ const d=new Date(ms||Date.now()); return d.getFullYear()+String(d.getMonth()+1).padStart(2,'0')+String(d.getDate()).padStart(2,'0'); }
 function deviceId(){ let d=localStorage.getItem('mss_device'); if(!d){ d='D'+Date.now().toString(36)+Math.random().toString(36).slice(2,10); localStorage.setItem('mss_device',d);} return d; }
 function askOnce(code, ms){
   const ctl = (typeof AbortController!=='undefined') ? new AbortController() : null;
@@ -396,13 +394,30 @@ function postServer(payload){
 }
 
 // ===== حماية الوقت (ساعة موثّقة من السيرفر + كشف تغيير تاريخ الموبايل) =====
-const CLK_KEY='mss_clock', CLK_TOL=300000, CLK_BACK_TOL=120000, CLK_FRESH=600000, CLK_EVERY=300000;
+const CLK_KEY='mss_clock', CLK_TOL=300000, CLK_BACK_TOL=60000, CLK_FRESH=600000, CLK_EVERY=300000;
 let clk=(function(){ try{ return JSON.parse(localStorage.getItem(CLK_KEY))||{}; }catch(e){ return {}; } })();
 let clkGoodPerf=null;
 let clkBusy=false, clkBackBad=false;
 function clkSave(){ try{ localStorage.setItem(CLK_KEY, JSON.stringify(clk)); }catch(e){} }
 function clkFresh(){ return clkGoodPerf!==null && (performance.now()-clkGoodPerf)<=CLK_FRESH && !clk.driftBad; }
-function nowMs(){ return clkFresh() ? Date.now()+(clk.offset||0) : Date.now(); }
+// ساعة التطبيق: آخر وقت موثّق من السيرفر + الزمن المنقضي بمصدر رتيب (performance.now) مش ساعة الموبايل
+let clkSrv0=null, clkPerf0=null;
+function appNow(){ return clkPerf0!==null ? clkSrv0+(performance.now()-clkPerf0) : null; }
+function nowMs(){ const a=appNow(); return a!==null ? Math.round(a) : Date.now(); }
+function clkSetAnchor(srv){
+  clkSrv0=srv; clkPerf0=performance.now();
+  clk.anchor={srv:Math.round(srv), dev:Date.now()}; clkSave();
+}
+// بعد فتح التطبيق (ريستارت): المصدر الرتيب بيبدأ من صفر، فنبني الساعة من آخر مرساة محفوظة + ساعة الموبايل لو مش راجعة لورا
+function clkInit(){
+  if(clkPerf0!==null) return;
+  const a=clk.anchor; if(!a || !(a.srv>0)) return;
+  const d=Date.now();
+  if(d < a.dev-CLK_BACK_TOL) return;          // الموبايل راجع لورا: القفل (v24) هو اللي بيحمي
+  clkSetAnchor(a.srv + Math.max(0, d-a.dev));
+}
+function clkPersist(){ if(clkPerf0!==null && !clk.driftBad && !clkBackBad){ clk.anchor={srv:Math.round(appNow()), dev:Date.now()}; clkSave(); } }
+function clkDT(ms){ const d=new Date(ms); return d.toLocaleDateString('ar-EG')+' '+d.toLocaleTimeString('ar-EG',{hour:'2-digit',minute:'2-digit'}); }
 function clkU(){ return clkFresh() ? undefined : 1; }
 function lastEntryTs(){
   let m=0;
@@ -412,22 +427,49 @@ function lastEntryTs(){
 }
 function clkLocalCheck(){
   const d=Date.now();
-  const last=Math.max(clk.lastSeen||0, lastEntryTs());
-  clkBackBad = d < last-CLK_BACK_TOL;
-  if(!clkBackBad && !clk.driftBad && d>(clk.lastSeen||0)){ clk.lastSeen=d; clkSave(); }
+  clkBackBad = (d < (clk.lastSeen||0)-CLK_BACK_TOL) || (d < lastEntryTs()-CLK_TOL);
+  const cap=(clkPerf0!==null)?Math.round(appNow()):d;   // لو الموبايل متقدّم عن ساعة التطبيق مانسمّمش last-seen
+  const nv=Math.min(d,cap);
+  if(!clkBackBad && !clk.driftBad && nv>(clk.lastSeen||0)){ clk.lastSeen=nv; clkSave(); }
 }
 function clockBlocked(){ clkLocalCheck(); return clk.driftBad ? 'drift' : (clkBackBad ? 'back' : null); }
 function clkAgo(ms){
   const a=Math.abs(ms), m=Math.round(a/60000), h=Math.round(a/3600000), d=Math.round(a/86400000);
   return d>=1 ? d.toLocaleString('ar-EG')+' يوم' : (h>=1 ? h.toLocaleString('ar-EG')+' ساعة' : m.toLocaleString('ar-EG')+' دقيقة');
 }
+
+function clkLockHtml(r){
+  const msg = r==='drift'
+    ? 'تاريخ أو ساعة الموبايل مختلفة عن الوقت الحقيقي'+(clk.drift?' (الفرق حوالي '+clkAgo(clk.drift)+')':'')+'.'
+    : 'التاريخ أو الساعة اتغيّروا لورا عن آخر مرة استخدمت فيها التطبيق.';
+  return '<div style="max-width:420px;text-align:center;"><div style="font-size:54px;">⛔</div>'+
+    '<h2 style="color:var(--red);margin:8px 0;">التطبيق مقفول</h2>'+
+    '<div style="font-size:15px;line-height:1.8;margin-bottom:6px;">'+msg+'</div>'+
+    '<div style="font-size:13.5px;line-height:1.8;color:var(--muted);">صلّح التاريخ والوقت من إعدادات الموبايل (خليهم تلقائي)، وبعدين دوس "إعادة الفحص".<br>من غير نت: هيتفتح لما وقت الموبايل يلحق آخر وقت اتسجّل. ومعاه نت: بيتأكد من الوقت الحقيقي.</div>'+
+    '<button class="btn-gold" style="width:100%;margin-top:16px;" onclick="clkRecheck()">🔄 إعادة الفحص</button>'+
+    '<div id="clkMsg" style="font-size:13px;margin-top:8px;color:var(--red);"></div></div>';
+}
+function clkEnforce(){
+  let el=document.getElementById('clkLock');
+  const r=clockBlocked();
+  if(!r){ if(el) el.remove(); return null; }
+  if(!el){
+    el=document.createElement('div'); el.id='clkLock';
+    el.style.cssText='position:fixed;inset:0;z-index:99999;background:#0b1220;color:var(--text,#fff);display:flex;align-items:center;justify-content:center;padding:24px;direction:rtl;overflow:auto;';
+    document.body.appendChild(el);
+  }
+  el.innerHTML=clkLockHtml(r);
+  return r;
+}
 function showClockBlock(reason){
+  clkEnforce(); return;
   const msg = reason==='drift'
     ? 'تاريخ أو ساعة الموبايل مختلفة عن الوقت الحقيقي'+(clk.drift?' (الفرق حوالي '+clkAgo(clk.drift)+')':'')+'. صلّح التاريخ والوقت من إعدادات الموبايل (خليهم تلقائي)، وبعدين دوس "إعادة الفحص". محتاج نت للفحص.'
     : 'ساعة الموبايل رجعت لورا عن آخر عملية اتسجلت. صلّح التاريخ والوقت من الإعدادات (خليهم تلقائي) وبعدين دوس "إعادة الفحص". لو مفيش نت، هيتأكد أول ما النت يرجع.';
   document.getElementById('modalRoot').innerHTML='<div class="modal-bg"><div class="modal"><h3 style="font-size:16px;margin-bottom:8px;color:var(--red);">⛔ مينفعش تسجّل دلوقتي</h3><div style="font-size:14px;line-height:1.7;">'+msg+'</div><div class="row" style="margin-top:12px;"><button class="btn-gold" style="flex:1;" onclick="clkRecheck()">🔄 إعادة الفحص</button><button class="btn-red" style="flex:1;" onclick="closeModal()">قفل</button></div></div></div>';
 }
 function clockGuard(){
+  if(expiryCheck()) return false;
   const r=clockBlocked();
   if(r){ showClockBlock(r); clkSync(true); return false; }
   if(!clkFresh()) clkSync();
@@ -435,9 +477,9 @@ function clockGuard(){
 }
 function clkRecheck(){
   clkSync(true).then(()=>{
-    const r=clockBlocked();
-    if(r){ toast('لسه الوقت مش مظبوط', true); showClockBlock(r); }
-    else { closeModal(); toast('الوقت مظبوط ✅'); }
+    const r=clkEnforce();
+    if(r){ const m=document.getElementById('clkMsg'); if(m) m.textContent='لسه الوقت مش مظبوط.'; }
+    else { toast('الوقت مظبوط ✅'); if(!expiryCheck()) { try{ showTab('home'); }catch(e){} } }
   });
 }
 function clkFetchServerTime(){
@@ -462,6 +504,7 @@ function clkSync(force){
   clkPending = clkFetchServerTime().then(server=>{
     if(myGen!==clkGen) return;
     const dev=Date.now(), drift=server-dev;
+    clkSetAnchor(server);
     if(Math.abs(drift)>CLK_TOL){
       clk.driftBad=true; clk.drift=drift; clk.lastCheck=server; clkSave();
       return;
@@ -474,22 +517,54 @@ function clkSync(force){
     if(changed){ save('mss_sales',sales); save('mss_payments',payments); if(cch) save('mss_closings',cl); }
     clk.driftBad=false; clk.drift=0; clk.offset=server-dev; clk.lastGoodServer=server; clk.lastCheck=server;
     clkBackBad=false;
-    clk.lastSeen=Math.max(lastEntryTs(), server); clkGoodPerf=performance.now(); clkSave();
+    clk.lastSeen=Math.max(dev, 0); clkGoodPerf=performance.now(); clkSave();
   }).catch(()=>{}).then(()=>{ if(myGen===clkGen) clkPending=null; });
   return clkPending;
 }
+
+function effNow(){
+  let m=Math.max(Date.now(), 0);
+  // أقصى وقت شفناه: مايرجعش لورا لو الموبايل رجّع التاريخ
+  let seen=Math.max(clkPerf0!==null?0:(clk.lastSeen||0), clk.lastGoodServer||0);
+  try{ ['mss_sales','mss_payments','mss_closings'].forEach(k=>{ (load(k,[])||[]).forEach(x=>{ if(x && !x.s && x.ts>seen) seen=x.ts; }); }); }catch(e){}
+  if(clk.driftBad && typeof clk.drift==='number') m=Date.now()+clk.drift;   // أونلاين: وقت السيرفر
+  else if(clkPerf0!==null) m=appNow();
+  return Math.max(m, seen);
+}
+function expiredNow(){ return !!(activation && activation.expiry < todayCompact(effNow())); }
+function expiryCheck(){ if(expiredNow()){ showGate('expired'); return true; } return false; }
 function clkLine(){
   const r=clockBlocked();
-  if(r) return '<div style="margin-top:6px;color:var(--red);">⛔ مشكلة في وقت الموبايل — التسجيل متوقف لحد ما يتظبط</div>';
-  if(clkFresh()) return '<div style="margin-top:6px;color:var(--green);">🕒 الوقت موثّق من السيرفر ✅</div>';
-  return '<div style="margin-top:6px;color:var(--muted);">🕒 الوقت لسه مش موثّق (مفيش نت) — هيتوثّق أول ما النت يرجع</div>';
+  if(r) return '<div style="margin-top:6px;color:var(--red);">⛔ مشكلة في وقت الموبايل — التطبيق مقفول لحد ما يتظبط</div>';
+  const a=appNow();
+  if(a===null) return '<div style="margin-top:6px;color:var(--muted);">🕒 ساعة التطبيق لسه مش موثّقة (مفيش نت) — هتتوثّق أول ما النت يرجع</div>';
+  if(clkFresh()) return '<div style="margin-top:6px;color:var(--green);">🕒 ساعة التطبيق: '+clkDT(a)+' · موثّقة من السيرفر ✅</div>';
+  return '<div style="margin-top:6px;color:var(--gold);">🕒 ساعة التطبيق: '+clkDT(a)+' · مبنية على آخر توثيق'+(clk.lastCheck?' ('+clkAgo(a-clk.lastCheck)+' فاتت)':'')+'</div>';
+}
+
+// فترة السماح بدون نت: بتتحسب بساعة التطبيق + قاعدة "الوقت مايرجعش لورا" (مش بساعة الموبايل لوحدها)
+function graceExceeded(){ return !!(activation && (effNow()-(activation.lastOk||0)) > GRACE_DAYS*86400000); }
+let graceBusy=false;
+function graceCheck(){
+  if(!activation || lockedReason || expiredNow() || !graceExceeded()) return;
+  if(!document.getElementById('appRoot').classList.contains('hidden')){ closeModal(); showGate('offline'); }
+  if(graceBusy) return;
+  graceBusy=true;
+  verifyNow(true).then(()=>{ graceBusy=false; }, ()=>{ graceBusy=false; });
 }
 function clkStart(){
-  setInterval(()=>{ clkLocalCheck(); },15000);
+  clkInit();
+  const tick=()=>{ const was=!!document.getElementById('clkLock'); clkEnforce(); if(was && !document.getElementById('clkLock')) clkInit(); clkPersist(); };
+  setInterval(tick,3000);
+  window.addEventListener('focus',()=>{ tick(); graceCheck(); }); window.addEventListener('pageshow',tick); window.addEventListener('resume',tick);
+  document.addEventListener('click',tick,true);
+  setInterval(()=>{ const e=document.getElementById('licStatus'); if(e && activation && !document.getElementById('tab-home').classList.contains('hidden')) e.innerHTML=licText()+clkLine(); },15000);
+  setInterval(()=>graceCheck(),15000);
+  setInterval(()=>{ clkLocalCheck(); if(activation && !document.getElementById('appRoot').classList.contains('hidden')) expiryCheck(); },15000);
   setInterval(()=>{ if(!document.hidden) clkSync(); },CLK_EVERY);
-  document.addEventListener('visibilitychange',()=>{ if(!document.hidden){ clkLocalCheck(); clkSync(); } });
+  document.addEventListener('visibilitychange',()=>{ if(!document.hidden){ clkEnforce(); clkSync(); graceCheck(); } });
   window.addEventListener('online',()=>clkSync());
-  clkLocalCheck(); clkSync();
+  clkEnforce(); clkSync();
 }
 
 const ACT_KEY = 'mss_activation';
@@ -518,9 +593,8 @@ if(window.visualViewport){ const resetZoom=()=>{ if(window.visualViewport.scale!
 function boot(){
   activation = load(ACT_KEY, null);
   if(!activation || !activation.code){ activation=null; showGate(null); return; }
-  if(activation.expiry < todayCompact()){ showGate('expired'); return; }
-  const age = Date.now() - (activation.lastOk||0);
-  if(age > GRACE_DAYS*86400000){
+  if(expiredNow()){ showGate('expired'); return; }
+  if(graceExceeded()){
     // مدة طويلة من غير تحقق: لازم نت
     showGate('offline'); verifyNow(true); return;
   }
@@ -532,7 +606,7 @@ function verifyNow(blocking){
   if(!activation) return Promise.resolve();
   return askServer(activation.code).then(r=>{
     if(r.ok){
-      activation.expiry=r.expiry; activation.lastOk=Date.now(); if(r.shop && !activation.shopName) activation.shopName=r.shop;
+      activation.expiry=r.expiry; activation.lastOk=nowMs(); if(r.shop && !activation.shopName) activation.shopName=r.shop;
       save(ACT_KEY, activation);
       if(blocking || document.getElementById('appRoot').classList.contains('hidden')){ enterApp(); }
       else if(document.getElementById('licStatus')) document.getElementById('licStatus').innerHTML = licText()+clkLine();
@@ -570,7 +644,7 @@ function doActivate(){
   document.getElementById('gateMsg').innerHTML='<div style="background:#1e3a5f; color:#93c5fd; padding:10px 12px; border-radius:10px; font-size:13px; margin-bottom:8px;">⏳ بيتحقق من السيرفر... استنى</div>';
   askServer(code).then(r=>{
     if(r.ok){
-      activation = {code, expiry:r.expiry, shopName, lastOk:Date.now()};
+      activation = {code, expiry:r.expiry, shopName, lastOk:nowMs()};
       save(ACT_KEY, activation);
       document.getElementById('gateCode').value='';
       toast('⏳ بنشوف لو فيه نسخة سحابية للكود ده...');
@@ -820,16 +894,19 @@ function renderStock(){
 }
 function editQty(id){
   const p = products.find(x=>x.id===id); if(!p) return;
-  const v = prompt('الكمية الجديدة لـ "'+p.name+'":', p.qty);
-  if(v===null) return;
-  const n = parseInt(v);
-  if(isNaN(n) || n<0){ toast('رقم غير صحيح', true); return; }
-  p.qty = n; save('mss_products', products); renderStock(); toast('اتعدلت ✅');
+  askDlg('✏️ تعديل الكمية','الكمية الجديدة لـ "'+esc(p.name)+'"','حفظ',(ok,v)=>{
+    if(!ok) return;
+    const raw=String(v||'').trim(); const n=parseInt(raw);
+    if(raw===''||isNaN(n)||n<0){ toast('رقم غير صحيح', true); return; }
+    p.qty = n; save('mss_products', products); renderStock(); toast('اتعدلت ✅');
+  },{input:true,label:'الكمية',value:p.qty});
 }
 function delProduct(id){
   const p = products.find(x=>x.id===id); if(!p) return;
-  if(!confirm('تحذف "'+p.name+'" من المخزون؟')) return;
-  products = products.filter(x=>x.id!==id); save('mss_products', products); renderStock(); toast('اتحذف');
+  askDlg('🗑️ حذف منتج','تحذف "'+esc(p.name)+'" من المخزون؟','حذف',ok=>{
+    if(!ok) return;
+    products = products.filter(x=>x.id!==id); save('mss_products', products); renderStock(); toast('اتحذف');
+  },{danger:true});
 }
 
 // ===== الفواتير =====
@@ -1117,6 +1194,23 @@ function makeAlloc(name, amount){
   }
   return alloc;
 }
+
+// ===== نوافذ داخل التطبيق بدل رسائل المتصفح =====
+let dlgCb=null;
+function askDlg(title,msg,okLabel,cb,opts){
+  opts=opts||{}; dlgCb=cb;
+  document.getElementById('modalRoot').innerHTML='<div class="modal-bg"><div class="modal">'+
+   '<h3 style="font-size:16px;margin-bottom:8px;color:var(--gold);">'+title+'</h3>'+
+   '<div style="font-size:14px;line-height:1.7;white-space:pre-line;">'+msg+'</div>'+
+   (opts.input?'<label style="margin-top:8px;">'+opts.label+'</label><input id="dlgInput" type="number" inputmode="numeric" value="'+esc(String(opts.value))+'">':'')+
+   '<div class="row" style="margin-top:12px;"><button class="'+(opts.danger?'btn-red':'btn-green')+'" style="flex:1;" onclick="dlgDone(true)">'+okLabel+'</button><button class="'+(opts.danger?'btn-blue':'btn-red')+'" style="flex:1;" onclick="dlgDone(false)">إلغاء</button></div></div></div>';
+  if(opts.input) setTimeout(()=>{const i=document.getElementById('dlgInput'); if(i){i.focus(); i.select();}},50);
+}
+function dlgDone(ok){
+  const cb=dlgCb; const i=document.getElementById('dlgInput'); const v=i?i.value:null;
+  dlgCb=null; closeModal();
+  if(cb) cb(ok,v);
+}
 let payName=null, payOwed=0;
 function payDebt(name){
   if(!clockGuard()) return;
@@ -1208,7 +1302,10 @@ function cloudPushNow(){
   }).then(r=>{
     const el = document.getElementById('cloudStatus');
     if(r.ok && el) el.textContent = '☁️ النسخ السحابي شغال (مشفّر). آخر رفع: ' + new Date().toLocaleString('ar-EG');
-    if(!r.ok) toast('معرفناش نرفع النسخة السحابية. هنحاول تاني مع أول تغيير', true);
+    if(!r.ok && (r.error==='revoked' || r.error==='expired')){
+      toast(r.error==='revoked' ? 'الكود موقوف، النسخة السحابية متوقفة. تواصل مع البائع' : 'الاشتراك خلص، النسخة السحابية متوقفة لحد التجديد', true);
+      verifyNow(false);
+    } else if(!r.ok) toast('معرفناش نرفع النسخة السحابية. هنحاول تاني مع أول تغيير', true);
     return r;
   }).catch(()=>{ toast('معرفناش نرفع النسخة السحابية. هنحاول تاني مع أول تغيير', true); return {ok:false, error:'network'}; });
 }
@@ -1301,35 +1398,34 @@ function cryptDoUnlock(){
 // ===== نقل البيانات لجهاز تاني وخروج =====
 function doLogout(){
   if(!activation) return;
-  if(crypt){
-    if(!confirm('نقل البيانات لجهاز تاني وخروج من هنا:\n١) هنرفع نسخة مشفّرة على السيرفر (محدش يقدر يقراها غير بالباسورد)\n٢) هنفك الكود من الموبايل ده\n٣) على الجهاز الجديد فعّل بنفس الكود واكتب الباسورد أو مفتاح الاسترجاع\n\nكمّل؟')) return;
-    toast('⏳ بنرفع النسخة المشفّرة...');
-    cloudPushNow().then(p=>{
-      if(!p.ok){
-        if(!confirm('مقدرناش نرفع النسخة على السيرفر (مفيش نت؟).\nلو كملت، البيانات مش هتنتقل للجهاز الجديد.\nكمّل من غير رفع؟')) return;
-      }
-      toast('⏳ بنفك الكود من الموبايل ده...');
-      askAction('release', activation.code).then(r=>{
-        if(!r.ok){ toast('معرفناش نفك الكود. محتاج نت، جرب تاني', true); return; }
-        localStorage.removeItem(ACT_KEY);
-        if(confirm('اتفك الكود ✅\nتحب تمسح بيانات المحل من الموبايل ده؟ (اختار موافق لو الموبايل ده مش هيتستخدم للمحل تاني)')){
-          DATA_KEYS.concat([CRYPT_KEY]).forEach(k=>localStorage.removeItem(k));
-        }
+  const finish=(keys)=>{
+    toast('⏳ بنفك الكود من الموبايل ده...');
+    askAction('release', activation.code).then(r=>{
+      if(!r.ok){ toast('معرفناش نفك الكود. محتاج نت، جرب تاني', true); return; }
+      localStorage.removeItem(ACT_KEY);
+      askDlg('✅ اتفك الكود','تحب تمسح بيانات المحل من الموبايل ده؟\n(اختار "امسح" لو الموبايل ده مش هيتستخدم للمحل تاني)','امسح',ok=>{
+        if(ok) keys.forEach(k=>localStorage.removeItem(k));
         location.reload();
+      },{danger:true});
+    });
+  };
+  if(crypt){
+    askDlg('🔄 نقل البيانات لجهاز تاني','نقل البيانات لجهاز تاني وخروج من هنا:\n١) هنرفع نسخة مشفّرة على السيرفر (محدش يقدر يقراها غير بالباسورد)\n٢) هنفك الكود من الموبايل ده\n٣) على الجهاز الجديد فعّل بنفس الكود واكتب الباسورد أو مفتاح الاسترجاع','كمّل',ok=>{
+      if(!ok) return;
+      toast('⏳ بنرفع النسخة المشفّرة...');
+      cloudPushNow().then(p=>{
+        const go=()=>finish(DATA_KEYS.concat([CRYPT_KEY]));
+        if(!p.ok){
+          askDlg('⚠️ مقدرناش نرفع النسخة','مقدرناش نرفع النسخة على السيرفر (مفيش نت؟).\nلو كملت، البيانات مش هتنتقل للجهاز الجديد.','كمّل من غير رفع',ok2=>{ if(ok2) go(); },{danger:true});
+        } else go();
       });
     });
     return;
   }
-  if(!confirm('النسخ السحابي مش متفعّل.\nهننزّل ملف نسخة احتياطية على الموبايل ده (ابعته للجهاز الجديد واسترجعه من هناك)، وبعدين هنفك الكود.\n\nكمّل؟')) return;
-  exportData();
-  toast('⏳ بنفك الكود من الموبايل ده...');
-  askAction('release', activation.code).then(r=>{
-    if(!r.ok){ toast('معرفناش نفك الكود. محتاج نت، جرب تاني', true); return; }
-    localStorage.removeItem(ACT_KEY);
-    if(confirm('اتفك الكود ✅\nتحب تمسح بيانات المحل من الموبايل ده؟ (اختار موافق لو الموبايل ده مش هيتستخدم للمحل تاني)')){
-      DATA_KEYS.forEach(k=>localStorage.removeItem(k));
-    }
-    location.reload();
+  askDlg('🔄 نقل البيانات لجهاز تاني','النسخ السحابي مش متفعّل.\nهننزّل ملف نسخة احتياطية على الموبايل ده (ابعته للجهاز الجديد واسترجعه من هناك)، وبعدين هنفك الكود.','كمّل',ok=>{
+    if(!ok) return;
+    exportData();
+    finish(DATA_KEYS);
   });
 }
 function exportData(){
