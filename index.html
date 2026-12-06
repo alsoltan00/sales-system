@@ -678,22 +678,35 @@ function showGate(reason){
     revoked: '⛔ الكود ده اتوقف. تواصل مع البائع. بياناتك محفوظة ومش هتضيع.',
     other_device: '📵 الكود ده شغال على موبايل تاني. تواصل مع البائع لو غيرت الموبايل.',
     transfer_limit: '🔁 الكود ده اتنقل لأجهزة كتير (الحد المسموح). البائع لازم يفتحهولك تاني من عنده.',
-    offline: '📶 التطبيق محتاج يتصل بالنت مرة عشان يتأكد من الاشتراك. وصّل النت وهيفتح لوحده.'
+    offline: '📶 التطبيق محتاج يتصل بالنت مرة عشان يتأكد من الاشتراك. وصّل النت وهيفتح لوحده.',
+    invalid: '⚠️ الكود مش موجود في قايمة التراخيص. كلم البائع يتأكد من الكود.',
+    busy: '⏳ السيرفر مشغول دلوقتي. جرب تاني بعد شوية.'
   };
-  document.getElementById('gateMsg').innerHTML = reason&&msgs[reason] ? box(msgs[reason]) : '';
+  let html = reason&&msgs[reason] ? box(msgs[reason]) : '';
+  if(!reason){
+    // مفيش تفعيل محفوظ على الموبايل (جهاز جديد، أو اتعمل نقل/خروج من هنا)
+    let n=0, p=0;
+    try{ n=(load('mss_sales',[])||[]).length; p=(load('mss_products',[])||[]).length; }catch(e){}
+    html = box((n||p)
+      ? 'ℹ️ الموبايل ده مفيهوش تفعيل دلوقتي. بياناتك لسه محفوظة عليه ('+n.toLocaleString('ar-EG')+' فاتورة، '+p.toLocaleString('ar-EG')+' منتج) وهترجع زي ما هي لما تفعّل بنفس الكود.'
+      : 'ℹ️ الموبايل ده مفيهوش تفعيل. لو كنت ناقل من موبايل تاني، فعّل بنفس الكود وهتلاقي نسختك السحابية.');
+  }
+  if(reason && !msgs[reason]) html = box('⚠️ حصلت مشكلة في التحقق من الاشتراك. جرب تدوس تفعيل تاني، ولو فضلت كلم البائع.');
+  document.getElementById('gateMsg').innerHTML = html;
 }
 function doActivate(){
   const code = (document.getElementById('gateCode').value||'').trim().toUpperCase();
   if(!code){ toast('اكتب كود التفعيل', true); return; }
   let shopName = activation ? activation.shopName : '';
   if(!activation){
-    shopName = document.getElementById('gateShopName').value.trim();
-    if(!shopName){ toast('اكتب اسم المحل', true); return; }
+    shopName = document.getElementById('gateShopName').value.trim();   // لو فاضي بنجيبه من الشيت بعد التحقق
   }
   toast('بيتحقق من الكود... ممكن ياخد لحد نص دقيقة');
   document.getElementById('gateMsg').innerHTML='<div style="background:#1e3a5f; color:#93c5fd; padding:10px 12px; border-radius:10px; font-size:13px; margin-bottom:8px;">⏳ بيتحقق من السيرفر... استنى</div>';
   askServer(code).then(r=>{
     if(r.ok){
+      if(!shopName) shopName = r.shop || '';
+      if(!shopName){ toast('اكتب اسم المحل', true); document.getElementById('shopNameRow').style.display=''; return; }
       activation = {code, expiry:r.expiry, shopName, lastOk:nowMs()};
       save(ACT_KEY, activation);
       document.getElementById('gateCode').value='';
@@ -1253,19 +1266,22 @@ function makeAlloc(name, amount){
 }
 
 // ===== نوافذ داخل التطبيق بدل رسائل المتصفح =====
-let dlgCb=null;
+let dlgCb=null, dlgAlt=null;
 function askDlg(title,msg,okLabel,cb,opts){
-  opts=opts||{}; dlgCb=cb;
+  opts=opts||{}; dlgCb=cb; dlgAlt=opts.alt||null;   // v32: زرار تالت اختياري (opts.alt)
   document.getElementById('modalRoot').innerHTML='<div class="modal-bg"><div class="modal">'+
    '<h3 style="font-size:16px;margin-bottom:8px;color:var(--gold);">'+title+'</h3>'+
    '<div style="font-size:14px;line-height:1.7;white-space:pre-line;">'+msg+'</div>'+
    (opts.input?'<label style="margin-top:8px;">'+opts.label+'</label><input id="dlgInput" type="number" inputmode="numeric" value="'+esc(String(opts.value))+'">':'')+
-   '<div class="row" style="margin-top:12px;"><button class="'+(opts.danger?'btn-red':'btn-green')+'" style="flex:1;" onclick="dlgDone(true)">'+okLabel+'</button><button class="'+(opts.danger?'btn-blue':'btn-red')+'" style="flex:1;" onclick="dlgDone(false)">إلغاء</button></div></div></div>';
+   '<div class="row" style="margin-top:12px;"><button class="'+(opts.danger?'btn-red':'btn-green')+'" style="flex:1;" onclick="dlgDone(true)">'+okLabel+'</button><button class="'+(opts.danger?'btn-blue':'btn-red')+'" style="flex:1;" onclick="dlgDone(false)">إلغاء</button></div>'+
+   (opts.alt?'<button class="btn-gold" style="width:100%;margin-top:8px;font-size:13px;" onclick="dlgDone(\'alt\')">'+opts.alt.label+'</button>':'')+
+   '</div></div>';
   if(opts.input) setTimeout(()=>{const i=document.getElementById('dlgInput'); if(i){i.focus(); i.select();}},50);
 }
 function dlgDone(ok){
-  const cb=dlgCb; const i=document.getElementById('dlgInput'); const v=i?i.value:null;
-  dlgCb=null; closeModal();
+  const cb=dlgCb, alt=dlgAlt; const i=document.getElementById('dlgInput'); const v=i?i.value:null;
+  dlgCb=null; dlgAlt=null; closeModal();
+  if(ok==='alt'){ if(alt&&alt.cb) alt.cb(); return; }
   if(cb) cb(ok,v);
 }
 let payName=null, payOwed=0, debtNames=[];
@@ -1456,21 +1472,27 @@ function cryptDoUnlock(){
     .catch(()=>err('الباسورد أو المفتاح غلط. جرب تاني'));
 }
 // ===== نقل البيانات لجهاز تاني وخروج =====
+function appReload(){ location.reload(); }
 function doLogout(){
   if(!activation) return;
-  const finish=(keys)=>{
+  // v32: بنسأل قبل ما نفك الكود. "إلغاء" معناها مفيش أي حاجة حصلت والموبايل يفضل شغال بنفس الكود
+  const doRelease=(keys,wipe)=>{
     toast('⏳ بنفك الكود من الموبايل ده...');
     askAction('release', activation.code).then(r=>{
-      if(!r.ok){ toast('معرفناش نفك الكود. محتاج نت، جرب تاني', true); return; }
+      if(!r.ok){ toast('معرفناش نفك الكود. محتاج نت، جرب تاني', true); return; }   // لسه مفعّل زي ما هو
       localStorage.removeItem(ACT_KEY);
-      askDlg('✅ اتفك الكود','تحب تمسح بيانات المحل من الموبايل ده؟\n(اختار "امسح" لو الموبايل ده مش هيتستخدم للمحل تاني)','امسح',ok=>{
-        if(ok) keys.forEach(k=>localStorage.removeItem(k));
-        location.reload();
-      },{danger:true});
+      activation=null; lockedReason=null;
+      if(wipe) keys.forEach(k=>{ try{ localStorage.removeItem(k); }catch(e){} });
+      appReload();
     });
   };
+  const finish=(keys)=>{
+    askDlg('🔄 آخر خطوة','الكود هيتفك من الموبايل ده وده بيقفله هنا.\n\n• "امسح" = يفك الكود + يمسح بيانات المحل من الموبايل\n• "سيب البيانات واخرج" = يفك الكود + البيانات تفضل على الموبايل\n• "إلغاء" = مفيش حاجة، تفضل شغال زي ما انت',
+      'امسح',ok=>{ if(ok) doRelease(keys,true); },
+      {danger:true, alt:{label:'سيب البيانات واخرج', cb:()=>doRelease(keys,false)}});
+  };
   if(crypt){
-    askDlg('🔄 نقل البيانات لجهاز تاني','نقل البيانات لجهاز تاني وخروج من هنا:\n١) هنرفع نسخة مشفّرة على السيرفر (محدش يقدر يقراها غير بالباسورد)\n٢) هنفك الكود من الموبايل ده\n٣) على الجهاز الجديد فعّل بنفس الكود واكتب الباسورد أو مفتاح الاسترجاع','كمّل',ok=>{
+    askDlg('🔄 نقل البيانات لجهاز تاني','نقل البيانات لجهاز تاني وخروج من هنا:\n١) هنرفع نسخة مشفّرة على السيرفر (محدش يقدر يقراها غير بالباسورد)\n٢) هنفك الكود من الموبايل ده\n٣) على الجهاز الجديد فعّل بنفس الكود واكتب الباسورد أو مفتاح الاسترجاع\n\n⚠️ كل مرة تفك الكود بتتحسب نقلة من ٣ نقلات مسموحة للكود. لو مش ناقل فعلاً دوس "إلغاء".','كمّل',ok=>{
       if(!ok) return;
       toast('⏳ بنرفع النسخة المشفّرة...');
       cloudPushNow().then(p=>{
@@ -1482,7 +1504,7 @@ function doLogout(){
     });
     return;
   }
-  askDlg('🔄 نقل البيانات لجهاز تاني','النسخ السحابي مش متفعّل.\nهننزّل ملف نسخة احتياطية على الموبايل ده (ابعته للجهاز الجديد واسترجعه من هناك)، وبعدين هنفك الكود.','كمّل',ok=>{
+  askDlg('🔄 نقل البيانات لجهاز تاني','النسخ السحابي مش متفعّل.\nهننزّل ملف نسخة احتياطية على الموبايل ده (ابعته للجهاز الجديد واسترجعه من هناك)، وبعدين هنفك الكود.\n\n⚠️ كل مرة تفك الكود بتتحسب نقلة من ٣ نقلات مسموحة للكود. لو مش ناقل فعلاً دوس "إلغاء".','كمّل',ok=>{
     if(!ok) return;
     exportData();
     finish(DATA_KEYS);
