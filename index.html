@@ -1562,16 +1562,49 @@ function liveCode(el){
   const longer=products.some(p=>[p.imei,p.barcode,p.serial].some(v=>v&&String(v).toUpperCase()!==u&&String(v).toUpperCase().startsWith(u)));
   window._lt=setTimeout(()=>{ if(el.value.trim()===c){ handleCode(c); el.value=''; } }, longer?700:0);
 }
+// ===== أصوات السكان (v33): صوت مع الباركود، وصوت غلط لو الكود مش موجود =====
+const SND_OK='data:audio/mpeg;base64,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';
+const SND_ERR='data:audio/mpeg;base64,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qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqv/7cMSkA82IQsZdh4AAAAA0gAAABKqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqo=';
+let sndOkEl=null, sndErrEl=null, sndUnlocked=false;
+function sndEl(ok){
+  if(ok){ if(!sndOkEl){ sndOkEl=new Audio(SND_OK); sndOkEl.preload='auto'; } return sndOkEl; }
+  if(!sndErrEl){ sndErrEl=new Audio(SND_ERR); sndErrEl.preload='auto'; } return sndErrEl;
+}
+// أندرويد بيمنع الصوت قبل ما المستخدم يدوس؛ بنفتح الصوتين مرة واحدة على أول لمسة
+function sndUnlock(){
+  if(sndUnlocked) return; sndUnlocked=true;
+  // عناصر مؤقتة عشان مانقطعش الصوت الحقيقي لو الفتح جه في نفس لحظة التشغيل
+  [SND_OK,SND_ERR].forEach(function(src){
+    try{
+      const a=new Audio(src); a.muted=true;
+      const pr=a.play();
+      const back=function(){ try{ a.pause(); }catch(e){} };
+      if(pr&&pr.then) pr.then(back).catch(function(){});
+      else back();
+    }catch(e){}
+  });
+}
+function sndPlay(ok){
+  try{
+    sndUnlock();
+    const a=sndEl(ok); a.muted=false;
+    try{ a.currentTime=0; }catch(e){}
+    const pr=a.play(); if(pr&&pr.catch) pr.catch(function(){});
+  }catch(e){}
+}
+document.addEventListener('touchstart', sndUnlock, {once:true, passive:true});
+document.addEventListener('mousedown', sndUnlock, {once:true});
+
 function handleCode(raw){
   const c=(raw||'').trim(); if(!c) return;
   const p=findByCode(c);
-  if(!p){ toast('الكود ده مش في المخزون: '+c, true); return false; }
-  if(p.qty<=0){ toast('"'+p.name+'" خلص من المخزون', true); return false; }
+  if(!p){ sndPlay(false); toast('الكود ده مش في المخزون: '+c, true); return false; }
+  if(p.qty<=0){ sndPlay(false); toast('"'+p.name+'" خلص من المخزون', true); return false; }
   const inCart=cart.filter(x=>x.productId===p.id).reduce((a,x)=>a+x.qty,0);
-  if(inCart+1>p.qty){ toast('الكمية المتاحة مش كفاية', true); return false; }
+  if(inCart+1>p.qty){ sndPlay(false); toast('الكمية المتاحة مش كفاية', true); return false; }
   const ex=cart.find(x=>x.productId===p.id && x.price===p.sell);
   if(ex && !p.imei) ex.qty++; else cart.push({productId:p.id,name:p.name,qty:1,price:p.sell,buy:p.buy});
-  renderCart(); toast('اتضاف: '+p.name+' ✅'); return true;
+  renderCart(); sndPlay(true); toast('اتضاف: '+p.name+' ✅'); return true;
 }
 // سكانر USB/بلوتوث: بيكتب الأرقام بسرعة وبعدها Enter، بنلقطها من غير ما تدوس على خانة
 (function(){ let buf='', last=0;
@@ -1602,6 +1635,7 @@ function onScanOk(code){
     document.getElementById('scanMsg').textContent=(ok?'✅ اتضاف: ':'❌ مش موجود: ')+code+' — كمّل سكان أو اقفل';
   } else {
     document.getElementById(scanMode==='imei'?'pImei':'pBarcode').value=code;
+    sndPlay(true);
     closeScan(); toast('اتقرا الكود ✅');
   }
 }
